@@ -2375,8 +2375,10 @@ static bool nl80211_put_sta_rate(struct sk_buff *msg, struct rate_info *info,
 
 	/* cfg80211_calculate_bitrate will return 0 for mcs >= 32 */
 	bitrate = cfg80211_calculate_bitrate(info);
-	if (bitrate > 0)
+	if (bitrate > 0) {
 		NLA_PUT_U16(msg, NL80211_RATE_INFO_BITRATE, bitrate);
+		NLA_PUT_U32(msg, NL80211_RATE_INFO_BITRATE32, bitrate);
+	}
 
 	if (info->flags & RATE_INFO_FLAGS_MCS)
 		NLA_PUT_U8(msg, NL80211_RATE_INFO_MCS, info->mcs);
