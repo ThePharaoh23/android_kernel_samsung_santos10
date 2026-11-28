@@ -24,6 +24,7 @@
  */
 
 #include <linux/export.h>
+#include <linux/moduleparam.h>
 #include <linux/kernel.h>
 #include <linux/sched.h>
 #include <linux/init.h>
