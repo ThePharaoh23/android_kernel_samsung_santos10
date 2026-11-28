@@ -3860,7 +3860,8 @@ enum sh_css_err sh_css_queue_buffer(
 		my_css.capture_pipe.pipe.capture.output_frame = buffer;
 
 	sh_css_query_sp_thread_id(pipe_id, &thread_id);
-	sh_css_query_internal_queue_id(buf_type, &queue_id);
+	if (!sh_css_query_internal_queue_id(buf_type, &queue_id))
+		return sh_css_err_internal_error;
 	if (pipe)
 		pipeline = &pipe->pipeline;
 	else
@@ -3985,7 +3986,8 @@ sh_css_dequeue_buffer(enum sh_css_pipe_id   pipe,
 
 	ddr_buffer.kernel_ptr = 0;
 
-	sh_css_query_internal_queue_id(buf_type, &queue_id);
+	if (!sh_css_query_internal_queue_id(buf_type, &queue_id))
+		return sh_css_err_internal_error;
 
 	rc = sp2host_dequeue_buffer(0,
 				0,
