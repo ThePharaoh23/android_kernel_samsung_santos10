@@ -21,6 +21,7 @@
 #include <linux/jhash.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
+#include <linux/math64.h>
 #include <net/netlink.h>
 #include <net/pkt_sched.h>
 #include <net/flow_keys.h>
@@ -413,6 +414,11 @@ static int fq_codel_init(struct Qdisc *sch, struct nlattr *opt)
 	return 0;
 }
 
+static inline u32 codel_time_to_us(codel_time_t val)
+{
+	return div_u64((u64)val << CODEL_SHIFT, NSEC_PER_USEC);
+}
+
 static int fq_codel_dump(struct Qdisc *sch, struct sk_buff *skb)
 {
 	struct fq_codel_sched_data *q = qdisc_priv(sch);
@@ -423,10 +429,10 @@ static int fq_codel_dump(struct Qdisc *sch, struct sk_buff *skb)
 		goto nla_put_failure;
 
 	if (nla_put_u32(skb, TCA_FQ_CODEL_TARGET,
-			((u64)q->cparams.target << CODEL_SHIFT) / NSEC_PER_USEC) ||
+			codel_time_to_us(q->cparams.target)) ||
 	    nla_put_u32(skb, TCA_FQ_CODEL_LIMIT, sch->limit) ||
 	    nla_put_u32(skb, TCA_FQ_CODEL_INTERVAL,
-			((u64)q->cparams.interval << CODEL_SHIFT) / NSEC_PER_USEC) ||
+			codel_time_to_us(q->cparams.interval)) ||
 	    nla_put_u32(skb, TCA_FQ_CODEL_ECN, q->cparams.ecn) ||
 	    nla_put_u32(skb, TCA_FQ_CODEL_QUANTUM, q->quantum) ||
 	    nla_put_u32(skb, TCA_FQ_CODEL_FLOWS, q->flows_cnt))
@@ -513,8 +519,7 @@ static int fq_codel_dump_class_stats(struct Qdisc *sch, unsigned long cl,
 		memset(&xstats, 0, sizeof(xstats));
 		xstats.type = TCA_FQ_CODEL_XSTATS_CLASS;
 		xstats.class_stats.deficit = flow->deficit;
-		xstats.class_stats.ldelay =
-			((u64)flow->cvars.ldelay << CODEL_SHIFT) / NSEC_PER_USEC;
+		xstats.class_stats.ldelay = codel_time_to_us(flow->cvars.ldelay);
 		xstats.class_stats.count = flow->cvars.count;
 		xstats.class_stats.lastcount = flow->cvars.lastcount;
 		xstats.class_stats.dropping = flow->cvars.dropping;
@@ -522,8 +527,8 @@ static int fq_codel_dump_class_stats(struct Qdisc *sch, unsigned long cl,
 			codel_tdiff_t delta = flow->cvars.drop_next - codel_get_time();
 
 			xstats.class_stats.drop_next = (delta >= 0) ?
-				((u64)delta << CODEL_SHIFT) / NSEC_PER_USEC :
-				-((u64)(-delta) << CODEL_SHIFT) / NSEC_PER_USEC;
+				(s32)codel_time_to_us(delta) :
+				-(s32)codel_time_to_us(-delta);
 		}
 		while (skb) {
 			qs.qlen++;
