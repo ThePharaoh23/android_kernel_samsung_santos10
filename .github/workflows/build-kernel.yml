@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - cm-14.1
+      - track-c-modernize
     paths-ignore:
       - '**.md'
       - '**.txt'

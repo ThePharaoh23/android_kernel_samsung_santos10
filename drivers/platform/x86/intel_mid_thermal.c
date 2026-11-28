@@ -109,6 +109,9 @@ static struct platform_info *platforminfo;
 
 struct thermal_device_info {
 	struct intel_mid_thermal_sensor *sensor;
+	long trip_temp;
+	long trip_hyst;
+	bool has_passive_trip;
 };
 
 /* SoC cooling device callbacks */
@@ -132,7 +135,9 @@ static int soc_get_cur_state(struct thermal_cooling_device *cdev,
 static int soc_set_cur_state(struct thermal_cooling_device *cdev,
 				unsigned long state)
 {
-	int ret;
+	int ret = 0;
+	unsigned long ipc_state;
+
 	if (state > SOC_MAX_STATES - 1) {
 		pr_err("Invalid SoC throttle state:%ld\n", state);
 		return -EINVAL;
@@ -141,7 +146,7 @@ static int soc_set_cur_state(struct thermal_cooling_device *cdev,
 	switch (state) {
 	/* SoC De-Throttle */
 	case NORMAL:
-		state = SOC_SKIN_NORMAL;
+		ipc_state = SOC_SKIN_NORMAL;
 		break;
 	case WARNING:
 		/*
@@ -150,18 +155,23 @@ static int soc_set_cur_state(struct thermal_cooling_device *cdev,
 		 * State 0 to 1 means skin WARM.
 		 * state 2 to 1 means skin no longer PROCHOT but WARM
 		 */
-		state = SOC_SKIN_WARM;
+		ipc_state = SOC_SKIN_WARM;
 		break;
 	/* SoC Throttle, PROCHOT */
 	case ALERT:
 	case CRITICAL:
-		state = SOC_SKIN_PROCHOT;
+	default:
+		ipc_state = SOC_SKIN_PROCHOT;
 		break;
 	}
-	/* Send IPC command to throttle SoC */
+	/* Send IPC command to throttle SoC only on logical state change */
 	mutex_lock(&soc_cdev_info.lock_cool_state);
+	if (soc_cdev_info.soc_state == state) {
+		mutex_unlock(&soc_cdev_info.lock_cool_state);
+		return 0;
+	}
 	ret = rpmsg_send_generic_command(SOC_IPC_COMMAND, 0,
-			(u8 *) &state, 4, NULL, 0);
+			(u8 *) &ipc_state, 4, NULL, 0);
 	if (ret)
 		pr_err("IPC_COMMAND failed: %d\n", ret);
 	else
@@ -412,6 +422,11 @@ exit:
  *
  * Context: can sleep
  */
+#define SKIN0_PASSIVE_TRIP_TEMP_MC	43000
+#define SKIN0_PASSIVE_TRIP_HYST_MC	2000
+#define SKIN0_PASSIVE_DELAY_MS		2000
+#define SKIN0_POLLING_DELAY_MS		5000
+
 static struct thermal_device_info *initialize_sensor(
 			struct intel_mid_thermal_sensor *sensor)
 {
@@ -422,6 +437,12 @@ static struct thermal_device_info *initialize_sensor(
 		return NULL;
 
 	td_info->sensor = sensor;
+	if (platforminfo->soc_cooling &&
+	    strcmp(sensor->name, SKIN0_NAME) == 0) {
+		td_info->has_passive_trip = true;
+		td_info->trip_temp = SKIN0_PASSIVE_TRIP_TEMP_MC;
+		td_info->trip_hyst = SKIN0_PASSIVE_TRIP_HYST_MC;
+	}
 
 	return td_info;
 }
@@ -495,9 +516,106 @@ static int read_curr_temp(struct thermal_zone_device *tzd, long *temp)
 	return (tzd) ? mid_read_temp(tzd, temp) : -EINVAL;
 }
 
+static int mid_thermal_bind(struct thermal_zone_device *tzd,
+			    struct thermal_cooling_device *cdev)
+{
+	struct thermal_device_info *td_info = tzd->devdata;
+
+	if (!td_info || !td_info->has_passive_trip ||
+	    cdev != platforminfo->soc_cdev)
+		return 0;
+
+	return thermal_zone_bind_cooling_device(tzd, 0, cdev);
+}
+
+static int mid_thermal_unbind(struct thermal_zone_device *tzd,
+			      struct thermal_cooling_device *cdev)
+{
+	struct thermal_device_info *td_info = tzd->devdata;
+
+	if (!td_info || !td_info->has_passive_trip ||
+	    cdev != platforminfo->soc_cdev)
+		return 0;
+
+	return thermal_zone_unbind_cooling_device(tzd, 0, cdev);
+}
+
+static int mid_thermal_get_trip_type(struct thermal_zone_device *tzd, int trip,
+				     enum thermal_trip_type *type)
+{
+	struct thermal_device_info *td_info = tzd->devdata;
+
+	if (!td_info || !td_info->has_passive_trip || trip != 0)
+		return -EINVAL;
+
+	*type = THERMAL_TRIP_PASSIVE;
+	return 0;
+}
+
+static int mid_thermal_get_trip_temp(struct thermal_zone_device *tzd, int trip,
+				     long *temp)
+{
+	struct thermal_device_info *td_info = tzd->devdata;
+
+	if (!td_info || !td_info->has_passive_trip || trip != 0)
+		return -EINVAL;
+
+	*temp = td_info->trip_temp;
+	return 0;
+}
+
+static int mid_thermal_set_trip_temp(struct thermal_zone_device *tzd, int trip,
+				     long temp)
+{
+	struct thermal_device_info *td_info = tzd->devdata;
+
+	if (!td_info || !td_info->has_passive_trip || trip != 0)
+		return -EINVAL;
+
+	if (temp < 10000 || temp > 95000)
+		return -EINVAL;
+
+	td_info->trip_temp = temp;
+	return 0;
+}
+
+static int mid_thermal_get_trip_hyst(struct thermal_zone_device *tzd, int trip,
+				     long *hyst)
+{
+	struct thermal_device_info *td_info = tzd->devdata;
+
+	if (!td_info || !td_info->has_passive_trip || trip != 0)
+		return -EINVAL;
+
+	*hyst = td_info->trip_hyst;
+	return 0;
+}
+
+static int mid_thermal_set_trip_hyst(struct thermal_zone_device *tzd, int trip,
+				     long hyst)
+{
+	struct thermal_device_info *td_info = tzd->devdata;
+
+	if (!td_info || !td_info->has_passive_trip || trip != 0)
+		return -EINVAL;
+
+	if (hyst < 500 || hyst > 10000)
+		return -EINVAL;
+
+	td_info->trip_hyst = hyst;
+	return 0;
+}
+
 /* Can't be const */
 static struct thermal_zone_device_ops tzd_ops = {
+	.bind = mid_thermal_bind,
+	.unbind = mid_thermal_unbind,
 	.get_temp = read_curr_temp,
+	.get_trip_type = mid_thermal_get_trip_type,
+	.get_trip_temp = mid_thermal_get_trip_temp,
+	.set_trip_temp = mid_thermal_set_trip_temp,
+	.get_trip_hyst = mid_thermal_get_trip_hyst,
+	.set_trip_hyst = mid_thermal_set_trip_hyst,
 #ifdef CONFIG_DEBUG_THERMAL
 	.get_slope = read_slope,
 	.set_slope = update_slope,
@@ -574,13 +692,32 @@ static int mid_thermal_probe(struct platform_device *pdev)
 
 	/* Register each sensor with the generic thermal framework*/
 	for (i = 0; i < platforminfo->num_sensors; i++) {
+		struct thermal_device_info *td_info =
+			initialize_sensor(&platforminfo->sensors[i]);
+		int trips = 0, flag = 0, tc1 = 0, tc2 = 0;
+		int passive_delay = 0, polling_delay = 0;
+
+		if (!td_info) {
+			ret = -ENOMEM;
+			goto reg_fail;
+		}
+		if (td_info->has_passive_trip) {
+			trips = 1;
+			flag = 1;
+			tc1 = 1;
+			tc2 = 2;
+			passive_delay = SKIN0_PASSIVE_DELAY_MS;
+			polling_delay = SKIN0_POLLING_DELAY_MS;
+		}
 		platforminfo->tzd[i] = thermal_zone_device_register(
 					platforminfo->sensors[i].name,
-					0, 0,
-					initialize_sensor(&platforminfo->sensors[i]),
-					&tzd_ops, 0, 0, 0, 0);
-		if (IS_ERR(platforminfo->tzd[i]))
+					trips, flag, td_info, &tzd_ops,
+					tc1, tc2, passive_delay, polling_delay);
+		if (IS_ERR(platforminfo->tzd[i])) {
+			ret = PTR_ERR(platforminfo->tzd[i]);
+			kfree(td_info);
 			goto reg_fail;
+		}
 	}
 
 	platforminfo->pdev = pdev;
@@ -602,9 +739,12 @@ static int mid_thermal_probe(struct platform_device *pdev)
 	return 0;
 
 reg_fail:
-	ret = PTR_ERR(platforminfo->tzd[i]);
-	while (--i >= 0)
+	while (--i >= 0) {
+		struct thermal_device_info *td_info =
+			platforminfo->tzd[i]->devdata;
 		thermal_zone_device_unregister(platforminfo->tzd[i]);
+		kfree(td_info);
+	}
 adc_channel_alloc_fail:
 	kfree(adc_channel_info);
 cachedinfo_alloc_fail:
@@ -627,8 +767,12 @@ static int mid_thermal_remove(struct platform_device *pdev)
 {
 	int i;
 
-	for (i = 0; i < platforminfo->num_sensors; i++)
+	for (i = 0; i < platforminfo->num_sensors; i++) {
+		struct thermal_device_info *td_info =
+			platforminfo->tzd[i]->devdata;
 		thermal_zone_device_unregister(platforminfo->tzd[i]);
+		kfree(td_info);
+	}
 
 	/* Unregister SoC as cooling device */
 	if (platforminfo->soc_cooling)
