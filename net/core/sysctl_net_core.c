@@ -18,9 +18,23 @@
 #include <net/ip.h>
 #include <net/sock.h>
 #include <net/net_ratelimit.h>
+#ifdef CONFIG_NET_SCHED
+#include <net/sch_generic.h>
+#endif
 
 static int zero = 0;
 static int ushort_max = USHRT_MAX;
+
+#ifdef CONFIG_NET_SCHED
+static int default_qdisc_sysctl(ctl_table *table, int write,
+				void __user *buffer, size_t *lenp, loff_t *ppos)
+{
+	ctl_table tmp = *table;
+
+	tmp.data = default_qdisc_ops->id;
+	return proc_dostring(&tmp, write, buffer, lenp, ppos);
+}
+#endif
 
 #ifdef CONFIG_RPS
 static int rps_sock_flow_sysctl(ctl_table *table, int write,
@@ -191,6 +205,14 @@ static struct ctl_table net_core_table[] = {
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec
 	},
+#ifdef CONFIG_NET_SCHED
+	{
+		.procname	= "default_qdisc",
+		.maxlen		= IFNAMSIZ,
+		.mode		= 0444,
+		.proc_handler	= default_qdisc_sysctl
+	},
+#endif
 	{ }
 };
 
