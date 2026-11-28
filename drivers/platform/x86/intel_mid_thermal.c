@@ -521,8 +521,8 @@ static int mid_thermal_bind(struct thermal_zone_device *tzd,
 {
 	struct thermal_device_info *td_info = tzd->devdata;
 
-	if (!td_info || !td_info->has_passive_trip ||
-	    cdev != platforminfo->soc_cdev)
+	if (!td_info || !td_info->has_passive_trip || !cdev ||
+	    strcmp(cdev->type, "SoC") != 0)
 		return 0;
 
 	return thermal_zone_bind_cooling_device(tzd, 0, cdev);
@@ -533,8 +533,8 @@ static int mid_thermal_unbind(struct thermal_zone_device *tzd,
 {
 	struct thermal_device_info *td_info = tzd->devdata;
 
-	if (!td_info || !td_info->has_passive_trip ||
-	    cdev != platforminfo->soc_cdev)
+	if (!td_info || !td_info->has_passive_trip || !cdev ||
+	    strcmp(cdev->type, "SoC") != 0)
 		return 0;
 
 	return thermal_zone_unbind_cooling_device(tzd, 0, cdev);
