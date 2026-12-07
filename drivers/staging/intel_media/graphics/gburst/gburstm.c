@@ -62,6 +62,9 @@
 #include <linux/version.h>
 #include <asm/intel-mid.h>
 #include <linux/proc_fs.h>
+#ifndef PDE_DATA
+#define PDE_DATA(x) (PDE(x)->data)
+#endif
 #include <linux/module.h>
 
 #define GBURST_DEBUG 1

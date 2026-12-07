@@ -73,6 +73,14 @@ config IOSCHED_FIOPS
           IOPS equally among all processes in the system. It's mainly for
           Flash based storage.
 
+config IOSCHED_ROW
+	tristate "ROW I/O scheduler"
+	default y
+	---help---
+	  The ROW I/O scheduler gives priority to READ requests over WRITE
+	  requests when dispatching, without starving WRITE requests. Suits
+	  embedded eMMC flash storage devices well.
+
 choice
 	prompt "Default I/O scheduler"
 	default DEFAULT_CFQ
@@ -99,6 +107,9 @@ choice
 	config DEFAULT_FIOPS
 		bool "FIOPS" if IOSCHED_FIOPS=y
 
+	config DEFAULT_ROW
+		bool "ROW" if IOSCHED_ROW=y
+
 	config DEFAULT_NOOP
 		bool "No-op"
 
@@ -110,6 +121,7 @@ config DEFAULT_IOSCHED
 	default "cfq" if DEFAULT_CFQ
 	default "bfq" if DEFAULT_BFQ
 	default "fiops" if DEFAULT_FIOPS
+	default "row" if DEFAULT_ROW
 	default "noop" if DEFAULT_NOOP
 
 endmenu
