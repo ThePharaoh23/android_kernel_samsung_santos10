@@ -1861,9 +1861,12 @@ int expand_upwards(struct vm_area_struct *vma, unsigned long address)
 /*
  * vma is the first one with address < vma->vm_start.  Have to extend vma.
  */
+unsigned long stack_guard_gap = 256UL << PAGE_SHIFT;
+
 int expand_downwards(struct vm_area_struct *vma,
 				   unsigned long address)
 {
+	struct vm_area_struct *prev;
 	int error;
 
 	/*
@@ -1877,6 +1880,15 @@ int expand_downwards(struct vm_area_struct *vma,
 	error = security_file_mmap(NULL, 0, 0, 0, address, 1);
 	if (error)
 		return error;
+
+	/* Enforce stack_guard_gap against adjacent non-stack VMA */
+	prev = vma->vm_prev;
+	if (prev && !(prev->vm_flags & VM_GROWSDOWN) &&
+	    (prev->vm_flags & (VM_WRITE | VM_READ | VM_EXEC))) {
+		if (address < prev->vm_end ||
+		    address - prev->vm_end < stack_guard_gap)
+			return -ENOMEM;
+	}
 
 	vma_lock_anon_vma(vma);
 

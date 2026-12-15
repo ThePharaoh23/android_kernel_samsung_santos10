@@ -33,6 +33,8 @@
 #include <linux/device_cgroup.h>
 #include <linux/fs_struct.h>
 #include <linux/posix_acl.h>
+#include <linux/cred.h>
+#include <linux/ratelimit.h>
 #include <asm/uaccess.h>
 
 #include "internal.h"
@@ -640,6 +642,68 @@ static inline void put_link(struct nameidata *nd, struct path *link, void *cooki
 	path_put(link);
 }
 
+int sysctl_protected_symlinks __read_mostly = 1;
+int sysctl_protected_hardlinks __read_mostly = 1;
+
+static inline int may_follow_link(struct dentry *dentry, struct nameidata *nd)
+{
+	const struct inode *inode;
+	const struct inode *parent;
+	const struct cred *cred;
+
+	if (!sysctl_protected_symlinks)
+		return 0;
+
+	cred = current_cred();
+	inode = dentry->d_inode;
+	if (cred->fsuid == inode->i_uid)
+		return 0;
+
+	parent = nd->path.dentry->d_inode;
+	if ((parent->i_mode & (S_ISVTX | S_IWOTH)) != (S_ISVTX | S_IWOTH) ||
+	    parent->i_uid == inode->i_uid)
+		return 0;
+
+	pr_warn_ratelimited("VFS: blocked sticky symlink follow by uid %u\n",
+			    cred->fsuid);
+	return -EACCES;
+}
+
+static bool safe_hardlink_source(struct inode *inode)
+{
+	umode_t mode = inode->i_mode;
+
+	if (!S_ISREG(mode))
+		return false;
+	if (mode & S_ISUID)
+		return false;
+	if ((mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP))
+		return false;
+	if (inode_permission(inode, MAY_READ | MAY_WRITE))
+		return false;
+	return true;
+}
+
+static int may_linkat(struct path *link)
+{
+	const struct cred *cred;
+	struct inode *inode;
+
+	if (!sysctl_protected_hardlinks)
+		return 0;
+
+	cred = current_cred();
+	inode = link->dentry->d_inode;
+
+	if (cred->fsuid == inode->i_uid || safe_hardlink_source(inode) ||
+	    capable(CAP_FOWNER))
+		return 0;
+
+	pr_warn_ratelimited("VFS: blocked unsafe hardlink by uid %u\n",
+			    cred->fsuid);
+	return -EPERM;
+}
+
 static __always_inline int
 follow_link(struct path *link, struct nameidata *nd, void **p)
 {
@@ -661,6 +725,13 @@ follow_link(struct path *link, struct nameidata *nd, void **p)
 
 	touch_atime(link);
 	nd_set_link(nd, NULL);
+
+	error = may_follow_link(link->dentry, nd);
+	if (error) {
+		*p = ERR_PTR(error); /* no ->put_link(), please */
+		path_put(&nd->path);
+		return error;
+	}
 
 	error = security_inode_follow_link(link->dentry, nd);
 	if (error) {
@@ -3124,6 +3195,9 @@ SYSCALL_DEFINE5(linkat, int, olddfd, const char __user *, oldname,
 	error = mnt_want_write(new_path.mnt);
 	if (error)
 		goto out_dput;
+	error = may_linkat(&old_path);
+	if (error)
+		goto out_drop_write;
 	error = security_path_link(old_path.dentry, &new_path, new_dentry);
 	if (error)
 		goto out_drop_write;
