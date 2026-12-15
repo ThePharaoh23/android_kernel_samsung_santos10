@@ -91,7 +91,10 @@ static inline void fsnotify_move(struct inode *old_dir, struct inode *new_dir,
 	u32 fs_cookie = fsnotify_get_cookie();
 	__u32 old_dir_mask = (FS_EVENT_ON_CHILD | FS_MOVED_FROM);
 	__u32 new_dir_mask = (FS_EVENT_ON_CHILD | FS_MOVED_TO);
-	const unsigned char *new_name = moved->d_name.name;
+	unsigned char inline_name[DNAME_INLINE_LEN];
+	char *alloc_name = NULL;
+	const unsigned char *new_name;
+	size_t name_len;
 
 	if (old_dir == new_dir)
 		old_dir_mask |= FS_DN_RENAME;
@@ -101,10 +104,25 @@ static inline void fsnotify_move(struct inode *old_dir, struct inode *new_dir,
 		new_dir_mask |= FS_ISDIR;
 	}
 
+	/* CVE-2017-7533: snapshot d_name safely under d_lock */
+	spin_lock(&moved->d_lock);
+	name_len = moved->d_name.len;
+	if (name_len < DNAME_INLINE_LEN) {
+		memcpy(inline_name, moved->d_name.name, name_len);
+		inline_name[name_len] = 0;
+		new_name = inline_name;
+	} else {
+		alloc_name = kstrndup(moved->d_name.name, name_len, GFP_ATOMIC);
+		new_name = alloc_name ? (const unsigned char *)alloc_name
+				      : (const unsigned char *)"";
+	}
+	spin_unlock(&moved->d_lock);
+
 	fsnotify(old_dir, old_dir_mask, source, FSNOTIFY_EVENT_INODE, old_name,
 		 fs_cookie);
 	fsnotify(new_dir, new_dir_mask, source, FSNOTIFY_EVENT_INODE, new_name,
 		 fs_cookie);
+	kfree(alloc_name);
 
 	if (target)
 		fsnotify_link_count(target);
