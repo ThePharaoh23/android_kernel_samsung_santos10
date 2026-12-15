@@ -364,6 +364,7 @@ static int ip_frag_queue(struct ipq *qp, struct sk_buff *skb)
 	int flags, offset;
 	int ihl, end;
 	int err = -ENOENT;
+	int walked = 0;
 	u8 ecn;
 
 	if (qp->q.last_in & INET_FRAG_COMPLETE)
@@ -434,6 +435,11 @@ static int ip_frag_queue(struct ipq *qp, struct sk_buff *skb)
 	for (next = qp->q.fragments; next != NULL; next = next->next) {
 		if (FRAG_CB(next)->offset >= offset)
 			break;	/* bingo! */
+		/* CVE-2018-5391: cap O(N) OOO fragment traversal */
+		if (++walked > 64) {
+			err = -ENOMEM;
+			goto err;
+		}
 		prev = next;
 	}
 

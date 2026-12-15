@@ -1016,6 +1016,11 @@ int tcp_fragment(struct sock *sk, struct sk_buff *skb, u32 len,
 	if (nsize < 0)
 		nsize = 0;
 
+	if (unlikely((sk->sk_wmem_queued >> 1) > sk->sk_sndbuf &&
+		     skb != tcp_write_queue_head(sk) &&
+		     sk->sk_wmem_queued > 131072))
+		return -ENOMEM;
+
 	if (skb_unclone(skb, GFP_ATOMIC))
 		return -ENOMEM;
 
@@ -1175,6 +1180,10 @@ int tcp_mtu_to_mss(const struct sock *sk, int pmtu)
 
 	/* Now subtract TCP options size, not including SACKs */
 	mss_now -= tp->tcp_header_len - sizeof(struct tcphdr);
+
+	/* CVE-2019-11479: enforce minimum sending MSS after subtracting options */
+	if (mss_now < 48)
+		mss_now = 48;
 
 	return mss_now;
 }

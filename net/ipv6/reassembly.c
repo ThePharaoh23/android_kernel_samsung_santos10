@@ -256,6 +256,7 @@ static int ip6_frag_queue(struct frag_queue *fq, struct sk_buff *skb,
 	struct sk_buff *prev, *next;
 	struct net_device *dev;
 	int offset, end;
+	int walked = 0;
 	struct net *net = dev_net(skb_dst(skb)->dev);
 
 	if (fq->q.last_in & INET_FRAG_COMPLETE)
@@ -336,6 +337,9 @@ static int ip6_frag_queue(struct frag_queue *fq, struct sk_buff *skb,
 	for(next = fq->q.fragments; next != NULL; next = next->next) {
 		if (FRAG6_CB(next)->offset >= offset)
 			break;	/* bingo! */
+		/* CVE-2018-5391: cap O(N) OOO fragment traversal */
+		if (++walked > 64)
+			goto err;
 		prev = next;
 	}
 

@@ -500,6 +500,10 @@ static inline struct tcp_timewait_sock *tcp_twsk(const struct sock *sk)
 	return (struct tcp_timewait_sock *)sk;
 }
 
+#ifndef TCP_MAX_SKB_SEGS
+#define TCP_MAX_SKB_SEGS	0xffffU
+#endif
+
 #endif	/* __KERNEL__ */
 
 #endif	/* _LINUX_TCP_H */
