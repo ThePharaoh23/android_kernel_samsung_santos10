@@ -134,6 +134,11 @@ static inline int verify_replay(struct xfrm_usersa_info *p,
 		if (rs->bmp_len > XFRMA_REPLAY_ESN_MAX / sizeof(rs->bmp[0]) / 8)
 			return -EINVAL;
 
+		/* CVE-2017-7184: ensure replay_window fits inside bmp allocation */
+		if ((unsigned long)rs->replay_window >
+		    (unsigned long)rs->bmp_len * sizeof(rs->bmp[0]) * 8)
+			return -EINVAL;
+
 		if (nla_len(rt) < xfrm_replay_state_esn_len(rs) &&
 		    nla_len(rt) != sizeof(*rs))
 			return -EINVAL;
@@ -391,6 +396,11 @@ static inline int xfrm_replay_verify_len(struct xfrm_replay_state_esn *replay_es
 	ulen = xfrm_replay_state_esn_len(up);
 
 	if (nla_len(rp) < ulen || xfrm_replay_state_esn_len(replay_esn) != ulen)
+		return -EINVAL;
+
+	if (up->bmp_len > XFRMA_REPLAY_ESN_MAX / sizeof(up->bmp[0]) / 8 ||
+	    (unsigned long)up->replay_window >
+	    (unsigned long)up->bmp_len * sizeof(up->bmp[0]) * 8)
 		return -EINVAL;
 
 	return 0;
@@ -1520,7 +1530,8 @@ static int xfrm_dump_policy_done(struct netlink_callback *cb)
 {
 	struct xfrm_policy_walk *walk = (struct xfrm_policy_walk *) &cb->args[1];
 
-	xfrm_policy_walk_done(walk);
+	if (cb->args[0])
+		xfrm_policy_walk_done(walk);
 	return 0;
 }
 
