@@ -1217,6 +1217,10 @@ long keyctl_set_reqkey_keyring(int reqkey_defl)
 
 	switch (reqkey_defl) {
 	case KEY_REQKEY_DEFL_THREAD_KEYRING:
+		if (new->thread_keyring) {
+			ret = 0;
+			goto set;
+		}
 		ret = install_thread_keyring_to_cred(new);
 		if (ret < 0)
 			goto error;
