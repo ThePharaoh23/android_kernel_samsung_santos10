@@ -463,13 +463,19 @@ void __weak arch_enable_nonboot_cpus_end(void)
 
 void __ref enable_nonboot_cpus(void)
 {
-	int cpu, error;
+	int cpu, first_cpu, error;
+	struct cpumask saved_mask;
 
 	/* Allow everyone to use the CPU hotplug again */
 	cpu_maps_update_begin();
 	cpu_hotplug_disabled = 0;
 	if (cpumask_empty(frozen_cpus))
 		goto out;
+
+	/* Pin resume hotplug work to the boot CPU (BSP) so AP bringup never runs from a freshly woken HT sibling while C0 drops idle */
+	first_cpu = cpumask_first(cpu_online_mask);
+	cpumask_copy(&saved_mask, tsk_cpus_allowed(current));
+	set_cpus_allowed_ptr(current, cpumask_of(first_cpu));
 
 	printk(KERN_INFO "Enabling non-boot CPUs ...\n");
 
@@ -486,6 +492,7 @@ void __ref enable_nonboot_cpus(void)
 
 	arch_enable_nonboot_cpus_end();
 
+	set_cpus_allowed_ptr(current, &saved_mask);
 	cpumask_clear(frozen_cpus);
 out:
 	cpu_maps_update_done();

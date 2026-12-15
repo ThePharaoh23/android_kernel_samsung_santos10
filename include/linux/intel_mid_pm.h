@@ -60,6 +60,7 @@
 /* North Complex Register definitions for Tangier */
 #define	ISP_SS_PM0		0x39
 
+#define C1_STATE_IDX	1
 #define C4_STATE_IDX	3
 #define C6_STATE_IDX	4
 #define S0I1_STATE_IDX  5
@@ -142,6 +143,7 @@ extern int mid_state_to_sys_state(int mid_state);
 extern void pmu_power_off(void);
 extern void pmu_set_s0ix_complete(void);
 extern bool pmu_is_s0ix_in_progress(void);
+extern bool pmu_is_suspend_in_progress(void);
 extern int pmu_nc_set_power_state
 	(int islands, int state_type, int reg_type);
 extern int pmu_nc_get_power_state(int island, int reg_type);
@@ -184,6 +186,7 @@ static inline int pmu_nc_set_power_state
 
 static inline void pmu_set_s0ix_complete(void) { return; }
 static inline bool pmu_is_s0ix_in_progress(void) { return false; };
+static inline bool pmu_is_suspend_in_progress(void) { return false; };
 
 /*returns function not implemented*/
 static inline void time_stamp_in_suspend_flow(int mark, bool start) {}

@@ -469,6 +469,12 @@ bool pmu_is_s0ix_in_progress(void)
 }
 EXPORT_SYMBOL(pmu_is_s0ix_in_progress);
 
+bool pmu_is_suspend_in_progress(void)
+{
+	return pmu_initialized && mid_pmu_cxt->suspend_started;
+}
+EXPORT_SYMBOL(pmu_is_suspend_in_progress);
+
 static inline u32 find_index_in_hash(struct pci_dev *pdev, int *found)
 {
 	u32 h_index;

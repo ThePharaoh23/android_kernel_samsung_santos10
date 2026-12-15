@@ -438,6 +438,10 @@ static int soc_s0ix_idle(struct cpuidle_device *dev,
 	int gov_req_state = (int) eax;
 	int sleep_state;
 
+	/* Never enter deep C6/S0ix during S3 suspend/resume CPU hotplug */
+	if (unlikely(pmu_is_suspend_in_progress()))
+		return intel_idle(dev, drv, C1_STATE_IDX);
+
 	/* Check if s0ix is already in progress,
 	 * This is required to demote C6 while S0ix
 	 * is in progress

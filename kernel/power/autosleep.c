@@ -9,6 +9,8 @@
 #include <linux/device.h>
 #include <linux/mutex.h>
 #include <linux/pm_wakeup.h>
+#include <linux/hrtimer.h>
+#include <linux/ktime.h>
 
 #include "power.h"
 
@@ -25,7 +27,10 @@ static struct wakeup_source *autosleep_ws;
 
 static void try_to_suspend(struct work_struct *work)
 {
+	static unsigned int short_suspend_count;
 	unsigned int initial_count, final_count;
+	ktime_t before;
+	s64 elapsed_ms;
 
 	if (!pm_get_wakeup_count(&initial_count, true))
 		goto out;
@@ -41,12 +46,21 @@ static void try_to_suspend(struct work_struct *work)
 		mutex_unlock(&autosleep_lock);
 		return;
 	}
+	before = ktime_get_boottime();
 	if (autosleep_state >= PM_SUSPEND_MAX)
 		hibernate();
 	else
 		pm_suspend(autosleep_state);
+	elapsed_ms = ktime_to_ms(ktime_sub(ktime_get_boottime(), before));
 
 	mutex_unlock(&autosleep_lock);
+
+	if (autosleep_state < PM_SUSPEND_MAX && elapsed_ms < 500) {
+		short_suspend_count = min(short_suspend_count + 1, 4U);
+		schedule_timeout_uninterruptible(msecs_to_jiffies(short_suspend_count * 250U));
+		goto out;
+	}
+	short_suspend_count = 0;
 
 	if (!pm_get_wakeup_count(&final_count, false))
 		goto out;
