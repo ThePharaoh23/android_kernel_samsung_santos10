@@ -18,6 +18,8 @@
 #include <linux/i2c.h>
 #include <linux/i2c-gpio.h>
 #include <linux/gpio.h>
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
 
 #ifdef CONFIG_ADC_STMPE811
 #include <linux/mfd/stmpe811.h>
@@ -74,6 +76,55 @@ static struct sec_bat_cable support_cable_list[] = {
 static void sec_bat_init_cable_notify(void);
 #endif
 
+static int force_fast_charge = 1;
+
+static ssize_t force_fast_charge_show(struct kobject *kobj,
+				      struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", force_fast_charge);
+}
+
+static ssize_t force_fast_charge_store(struct kobject *kobj,
+				       struct kobj_attribute *attr,
+				       const char *buf, size_t count)
+{
+	unsigned long val;
+	int ret = kstrtoul(buf, 10, &val);
+	if (ret)
+		return ret;
+	force_fast_charge = val ? 1 : 0;
+	return count;
+}
+
+static struct kobj_attribute force_fast_charge_attr =
+	__ATTR(force_fast_charge, 0644,
+	       force_fast_charge_show, force_fast_charge_store);
+
+static struct attribute *fast_charge_attrs[] = {
+	&force_fast_charge_attr.attr,
+	NULL,
+};
+
+static struct attribute_group fast_charge_attr_group = {
+	.attrs = fast_charge_attrs,
+};
+
+static int __init santos10_fast_charge_init(void)
+{
+	struct kobject *fc_kobj;
+	int ret;
+
+	fc_kobj = kobject_create_and_add("fast_charge", kernel_kobj);
+	if (!fc_kobj)
+		return -ENOMEM;
+
+	ret = sysfs_create_group(fc_kobj, &fast_charge_attr_group);
+	if (ret)
+		kobject_put(fc_kobj);
+	return ret;
+}
+late_initcall(santos10_fast_charge_init);
+
 static sec_charging_current_t charging_current_table[] = {
 	{2000,	2100,	300,	40*60},	/* POWER_SUPPLY_TYPE_UNKNOWN */
 	{460,	0,	0,	0},	/* POWER_SUPPLY_TYPE_BATTERY */
@@ -81,8 +132,8 @@ static sec_charging_current_t charging_current_table[] = {
 	{2000,	2100,	300,	40*60},	/* POWER_SUPPLY_TYPE_MAINS */
 	{460,	460,	300,	40*60},	/* POWER_SUPPLY_TYPE_USB */
 	{460,	460,	300,	40*60},	/* POWER_SUPPLY_TYPE_USB_INVAL */
-	{460,	460,	300,	40*60},	/* POWER_SUPPLY_TYPE_USB_DCP */
-	{1460,	1460,	300,	40*60},	/* POWER_SUPPLY_TYPE_USB_CDP */
+	{1500,	1500,	300,	40*60},	/* POWER_SUPPLY_TYPE_USB_DCP */
+	{1500,	1500,	300,	40*60},	/* POWER_SUPPLY_TYPE_USB_CDP */
 	{460,	460,	300,	40*60},	/* POWER_SUPPLY_TYPE_USB_ACA */
 	{2000,	2100,	300,	40*60},	/* POWER_SUPPLY_TYPE_MISC */
 	{0,	0,	0,	0},	/* POWER_SUPPLY_TYPE_CARDOCK */
@@ -324,6 +375,10 @@ static int sec_bat_get_cable_from_extended_cable_type(
 		charge_current =
 			charging_current_table[cable_type].
 			fast_charging_current;
+		if (cable_type == POWER_SUPPLY_TYPE_USB && force_fast_charge) {
+			charge_current_max = 900;
+			charge_current = 900;
+		}
 	}
 	value.intval = charge_current_max;
 	psy_do_property(sec_battery_pdata.charger_name, set,
