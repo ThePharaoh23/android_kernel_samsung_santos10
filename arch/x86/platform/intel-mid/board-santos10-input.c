@@ -19,6 +19,9 @@
 #include <linux/delay.h>
 #include <linux/platform_device.h>
 #include <linux/platform_data/sec_ts.h>
+#include <linux/hrtimer.h>
+#include <linux/ktime.h>
+#include <linux/spinlock.h>
 
 #include <linux/input/atmel_mxt1188s.h>
 
@@ -431,12 +434,116 @@ static struct gpio keyled_gpios[] = {
 	}
 };
 
+#define KEYLED_PWM_PERIOD_US	5000
+
+static DEFINE_SPINLOCK(keyled_lock);
+static struct hrtimer keyled_timer;
+static bool keyled_timer_initialized;
+static int keyled_fade_in_ms = 125;
+static int keyled_fade_out_ms = 250;
+static int keyled_max_brightness = 100;
+static bool keyled_is_on;
+static int keyled_cur_level;
+static int keyled_target_level;
+static bool keyled_phase_high;
+static int keyled_last_on_us;
+
+static enum hrtimer_restart keyled_pwm_timer_fn(struct hrtimer *timer)
+{
+	unsigned long flags;
+	enum hrtimer_restart ret = HRTIMER_RESTART;
+
+	spin_lock_irqsave(&keyled_lock, flags);
+
+	if (!keyled_phase_high) {
+		int fade_ms = (keyled_target_level > keyled_cur_level) ?
+			keyled_fade_in_ms : keyled_fade_out_ms;
+		int step = (fade_ms > 0) ?
+			max(1, KEYLED_PWM_PERIOD_US / fade_ms) : 1000;
+		int duty, on_us;
+
+		if (fade_ms <= 0) {
+			keyled_cur_level = keyled_target_level;
+		} else if (keyled_cur_level < keyled_target_level) {
+			keyled_cur_level = min(keyled_target_level,
+					keyled_cur_level + step);
+		} else if (keyled_cur_level > keyled_target_level) {
+			keyled_cur_level = max(keyled_target_level,
+					keyled_cur_level - step);
+		}
+
+		if (keyled_cur_level == keyled_target_level &&
+		    (keyled_target_level == 0 || keyled_target_level >= 1000)) {
+			gpio_set_value(keyled_gpios[GPIO_TSK_EN].gpio,
+				keyled_target_level > 0 ? 1 : 0);
+			keyled_phase_high = false;
+			ret = HRTIMER_NORESTART;
+			goto out;
+		}
+
+		/* Quadratic perceptual gamma curve */
+		duty = (keyled_cur_level * keyled_cur_level) / 1000;
+		on_us = (duty * KEYLED_PWM_PERIOD_US) / 1000;
+		if (on_us < 150)
+			on_us = 150;
+		else if (on_us > KEYLED_PWM_PERIOD_US - 150)
+			on_us = KEYLED_PWM_PERIOD_US - 150;
+
+		keyled_last_on_us = on_us;
+		gpio_set_value(keyled_gpios[GPIO_TSK_EN].gpio, 1);
+		keyled_phase_high = true;
+		hrtimer_forward_now(timer, ns_to_ktime((u64)on_us * 1000ULL));
+	} else {
+		int off_us = KEYLED_PWM_PERIOD_US - keyled_last_on_us;
+
+		gpio_set_value(keyled_gpios[GPIO_TSK_EN].gpio, 0);
+		keyled_phase_high = false;
+		hrtimer_forward_now(timer, ns_to_ktime((u64)off_us * 1000ULL));
+	}
+
+out:
+	spin_unlock_irqrestore(&keyled_lock, flags);
+	return ret;
+}
+
+static void keyled_apply_target_locked(void)
+{
+	int target = keyled_is_on ? (keyled_max_brightness * 10) : 0;
+	int fade_ms = keyled_is_on ? keyled_fade_in_ms : keyled_fade_out_ms;
+
+	keyled_target_level = target;
+
+	if (!keyled_timer_initialized) {
+		keyled_cur_level = target;
+		keyled_phase_high = false;
+		gpio_set_value(keyled_gpios[GPIO_TSK_EN].gpio,
+			target > 0 ? 1 : 0);
+		return;
+	}
+
+	if (fade_ms <= 0)
+		keyled_cur_level = target;
+
+	if (keyled_cur_level == target && (target == 0 || target >= 1000)) {
+		hrtimer_try_to_cancel(&keyled_timer);
+		keyled_phase_high = false;
+		gpio_set_value(keyled_gpios[GPIO_TSK_EN].gpio,
+			target > 0 ? 1 : 0);
+	} else if (!hrtimer_active(&keyled_timer)) {
+		keyled_phase_high = false;
+		hrtimer_start(&keyled_timer, ns_to_ktime(100000ULL),
+			HRTIMER_MODE_REL);
+	}
+}
+
 static void santos10_keyled_set_power(bool on)
 {
-	if (on)
-		gpio_set_value(keyled_gpios[GPIO_TSK_EN].gpio, 1);
-	else
-		gpio_set_value(keyled_gpios[GPIO_TSK_EN].gpio, 0);
+	unsigned long flags;
+
+	spin_lock_irqsave(&keyled_lock, flags);
+	keyled_is_on = on;
+	keyled_apply_target_locked();
+	spin_unlock_irqrestore(&keyled_lock, flags);
 }
 
 static struct sec_ts_platform_data santos10_mxt1188s_ts_pdata = {
@@ -560,7 +667,155 @@ static DEVICE_ATTR(touchkey_menu, S_IRUGO, touchkey_menu_show, NULL);
 static DEVICE_ATTR(touchkey_back, S_IRUGO, touchkey_back_show, NULL);
 #endif
 
+static int keyled_clamp_fade_ms(const char *buf, int *out_val)
+{
+	int val;
+
+	if (kstrtoint(buf, 10, &val) < 0)
+		return -EINVAL;
+	if (val < 0)
+		val = 0;
+	else if (val > 1500)
+		val = 1500;
+	*out_val = val;
+	return 0;
+}
+
+static ssize_t keyled_fade_in_ms_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	unsigned long flags;
+	int val;
+
+	spin_lock_irqsave(&keyled_lock, flags);
+	val = keyled_fade_in_ms;
+	spin_unlock_irqrestore(&keyled_lock, flags);
+
+	return sprintf(buf, "%d\n", val);
+}
+
+static ssize_t keyled_fade_in_ms_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	unsigned long flags;
+	int val;
+
+	if (keyled_clamp_fade_ms(buf, &val) < 0)
+		return -EINVAL;
+
+	spin_lock_irqsave(&keyled_lock, flags);
+	keyled_fade_in_ms = val;
+	spin_unlock_irqrestore(&keyled_lock, flags);
+
+	return count;
+}
+
+static ssize_t keyled_fade_out_ms_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	unsigned long flags;
+	int val;
+
+	spin_lock_irqsave(&keyled_lock, flags);
+	val = keyled_fade_out_ms;
+	spin_unlock_irqrestore(&keyled_lock, flags);
+
+	return sprintf(buf, "%d\n", val);
+}
+
+static ssize_t keyled_fade_out_ms_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	unsigned long flags;
+	int val;
+
+	if (keyled_clamp_fade_ms(buf, &val) < 0)
+		return -EINVAL;
+
+	spin_lock_irqsave(&keyled_lock, flags);
+	keyled_fade_out_ms = val;
+	spin_unlock_irqrestore(&keyled_lock, flags);
+
+	return count;
+}
+
+static ssize_t keyled_fade_ms_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	return keyled_fade_out_ms_show(dev, attr, buf);
+}
+
+static ssize_t keyled_fade_ms_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	unsigned long flags;
+	int val;
+
+	if (keyled_clamp_fade_ms(buf, &val) < 0)
+		return -EINVAL;
+
+	spin_lock_irqsave(&keyled_lock, flags);
+	keyled_fade_in_ms = val;
+	keyled_fade_out_ms = val;
+	spin_unlock_irqrestore(&keyled_lock, flags);
+
+	return count;
+}
+
+static DEVICE_ATTR(fade_in_ms, S_IRUGO | S_IWUSR | S_IWGRP,
+		keyled_fade_in_ms_show, keyled_fade_in_ms_store);
+static DEVICE_ATTR(fade_out_ms, S_IRUGO | S_IWUSR | S_IWGRP,
+		keyled_fade_out_ms_show, keyled_fade_out_ms_store);
+static DEVICE_ATTR(fade_ms, S_IRUGO | S_IWUSR | S_IWGRP,
+		keyled_fade_ms_show, keyled_fade_ms_store);
+
+static ssize_t keyled_max_brightness_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	unsigned long flags;
+	int val;
+
+	spin_lock_irqsave(&keyled_lock, flags);
+	val = keyled_max_brightness;
+	spin_unlock_irqrestore(&keyled_lock, flags);
+
+	return sprintf(buf, "%d\n", val);
+}
+
+static ssize_t keyled_max_brightness_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	unsigned long flags;
+	int val;
+
+	if (kstrtoint(buf, 10, &val) < 0)
+		return -EINVAL;
+	if (val < 0)
+		val = 0;
+	else if (val > 100)
+		val = 100;
+
+	spin_lock_irqsave(&keyled_lock, flags);
+	keyled_max_brightness = val;
+	if (keyled_is_on)
+		keyled_apply_target_locked();
+	spin_unlock_irqrestore(&keyled_lock, flags);
+
+	return count;
+}
+
+static DEVICE_ATTR(max_brightness, S_IRUGO | S_IWUSR | S_IWGRP,
+		keyled_max_brightness_show, keyled_max_brightness_store);
+
 static struct attribute *touchkey_attributes[] = {
+	&dev_attr_fade_in_ms.attr,
+	&dev_attr_fade_out_ms.attr,
+	&dev_attr_fade_ms.attr,
+	&dev_attr_max_brightness.attr,
 #if defined(CONFIG_TOUCHSCREEN_SEC_FACTORY_TEST)
 	&dev_attr_touchkey_dummy_btn1.attr,
 	&dev_attr_touchkey_dummy_btn3.attr,
@@ -612,6 +867,10 @@ int __init sec_santos10_keyled_init(void)
 	err = gpio_request_array(keyled_gpios, ARRAY_SIZE(keyled_gpios));
 	if (unlikely(err))
 		return -ENODEV;
+
+	hrtimer_init(&keyled_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	keyled_timer.function = keyled_pwm_timer_fn;
+	keyled_timer_initialized = true;
 
 	santos10_create_keyled_dev();
 
