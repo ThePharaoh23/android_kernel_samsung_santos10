@@ -422,6 +422,7 @@ typedef struct dhd_info {
 
 #if defined(CONFIG_HAS_EARLYSUSPEND) && defined(DHD_USE_EARLYSUSPEND)
 	struct early_suspend early_suspend;
+	struct work_struct late_resume_work;
 #endif /* CONFIG_HAS_EARLYSUSPEND && DHD_USE_EARLYSUSPEND */
 
 #ifdef ARP_OFFLOAD_SUPPORT
@@ -1109,13 +1110,22 @@ static int dhd_suspend_resume_helper(struct dhd_info *dhd, int val, int force)
 }
 
 #if defined(CONFIG_HAS_EARLYSUSPEND) && defined(DHD_USE_EARLYSUSPEND)
+static void dhd_late_resume_work_fn(struct work_struct *work)
+{
+	struct dhd_info *dhd = container_of(work, struct dhd_info, late_resume_work);
+	if (dhd)
+		dhd_suspend_resume_helper(dhd, 0, 0);
+}
+
 static void dhd_early_suspend(struct early_suspend *h)
 {
 	struct dhd_info *dhd = container_of(h, struct dhd_info, early_suspend);
 	DHD_TRACE_HW4(("%s: enter\n", __FUNCTION__));
 
-	if (dhd)
+	if (dhd) {
+		cancel_work_sync(&dhd->late_resume_work);
 		dhd_suspend_resume_helper(dhd, 1, 0);
+	}
 }
 
 static void dhd_late_resume(struct early_suspend *h)
@@ -1124,7 +1134,7 @@ static void dhd_late_resume(struct early_suspend *h)
 	DHD_TRACE_HW4(("%s: enter\n", __FUNCTION__));
 
 	if (dhd)
-		dhd_suspend_resume_helper(dhd, 0, 0);
+		schedule_work(&dhd->late_resume_work);
 }
 #endif /* CONFIG_HAS_EARLYSUSPEND && DHD_USE_EARLYSUSPEND */
 
@@ -3947,6 +3957,7 @@ dhd_attach(osl_t *osh, struct dhd_bus *bus, uint bus_hdrlen)
 #endif /* CONFIG_PM_SLEEP */
 
 #if defined(CONFIG_HAS_EARLYSUSPEND) && defined(DHD_USE_EARLYSUSPEND)
+	INIT_WORK(&dhd->late_resume_work, dhd_late_resume_work_fn);
 	dhd->early_suspend.level = EARLY_SUSPEND_LEVEL_BLANK_SCREEN + 20;
 	dhd->early_suspend.suspend = dhd_early_suspend;
 	dhd->early_suspend.resume = dhd_late_resume;
@@ -5676,8 +5687,10 @@ void dhd_detach(dhd_pub_t *dhdp)
 
 #if defined(CONFIG_HAS_EARLYSUSPEND) && defined(DHD_USE_EARLYSUSPEND)
 	if (dhd->dhd_state & DHD_ATTACH_STATE_EARLYSUSPEND_DONE) {
-		if (dhd->early_suspend.suspend)
+		if (dhd->early_suspend.suspend) {
 			unregister_early_suspend(&dhd->early_suspend);
+			cancel_work_sync(&dhd->late_resume_work);
+		}
 	}
 #endif /* CONFIG_HAS_EARLYSUSPEND && DHD_USE_EARLYSUSPEND */
 
@@ -6932,6 +6945,9 @@ int dhd_os_wake_lock_rx_timeout_enable(dhd_pub_t *pub, int val)
 {
 	dhd_info_t *dhd = (dhd_info_t *)(pub->info);
 	unsigned long flags;
+
+	if (val > 200)
+		val = 200;
 
 	if (dhd) {
 		spin_lock_irqsave(&dhd->wakelock_spinlock, flags);
