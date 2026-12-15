@@ -602,6 +602,12 @@ set_sndbuf:
 			ret = -EPERM;
 			break;
 		}
+		/* No negative values (to prevent underflow, as val will be
+		 * multiplied by 2). */
+		if (val < 0)
+			val = 0;
+		if (val > INT_MAX / 2)
+			val = INT_MAX / 2;
 		goto set_sndbuf;
 
 	case SO_RCVBUF:
@@ -640,6 +646,12 @@ set_rcvbuf:
 			ret = -EPERM;
 			break;
 		}
+		/* No negative values (to prevent underflow, as val will be
+		 * multiplied by 2). */
+		if (val < 0)
+			val = 0;
+		if (val > INT_MAX / 2)
+			val = INT_MAX / 2;
 		goto set_rcvbuf;
 
 	case SO_KEEPALIVE:
@@ -1301,7 +1313,7 @@ struct sock *sk_clone_lock(const struct sock *sk, const gfp_t priority)
 {
 	struct sock *newsk;
 
-	newsk = sk_prot_alloc(sk->sk_prot, priority, sk->sk_family);
+	newsk = sk_prot_alloc(sk->sk_prot_creator, priority, sk->sk_family);
 	if (newsk != NULL) {
 		struct sk_filter *filter;
 
