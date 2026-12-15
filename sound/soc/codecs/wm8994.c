@@ -56,12 +56,31 @@ struct wolfson_sound_state {
 	bool enabled;
 	bool eq_enable;
 	bool dac_osr128;
+	bool adc_osr128;
+	bool adc_osr128_override;
+	bool dac_direct;
+	bool fll_tuning;
+	bool mono_downmix;
+	bool dac_drc_disable;
+	bool drc_override;
+	int drc_mode;
+	bool noise_gate_disable;
+	bool ng_override;
+	bool adc_hpf_enable;
+	bool adc_hpf_override;
 	int hp_gain_l;
 	int hp_gain_r;
+	int hp_gain_db;
+	int hp_balance;
 	int spk_gain_l;
 	int spk_gain_r;
+	int spk_boost;
+	bool spk_boost_applied;
 	int eq_gains[5];
+	int eq_headroom_applied;
 	int stereo_expansion;
+	bool stereo_3d_enable;
+	int stereo_3d_gain;
 };
 
 static DEFINE_MUTEX(wolfson_mutex);
@@ -71,34 +90,91 @@ static struct wolfson_sound_state wolfson_state = {
 	.enabled = false,
 	.eq_enable = false,
 	.dac_osr128 = true,
+	.adc_osr128 = false,
+	.adc_osr128_override = false,
+	.dac_direct = false,
+	.fll_tuning = false,
+	.mono_downmix = false,
+	.dac_drc_disable = true,
+	.drc_override = false,
+	.drc_mode = 0,
+	.noise_gate_disable = true,
+	.ng_override = false,
+	.adc_hpf_enable = true,
+	.adc_hpf_override = false,
 	.hp_gain_l = 0,
 	.hp_gain_r = 0,
+	.hp_gain_db = 0,
+	.hp_balance = 0,
 	.spk_gain_l = 4,
 	.spk_gain_r = 4,
+	.spk_boost = 0,
+	.spk_boost_applied = false,
 	.eq_gains = { 0, 0, 0, 0, 0 },
+	.eq_headroom_applied = 0,
 	.stereo_expansion = 0,
+	.stereo_3d_enable = false,
+	.stereo_3d_gain = 0,
 };
+
+static void wm8994_update_class_w(struct snd_soc_codec *codec);
 
 static void wm8994_wolfson_apply_locked(struct snd_soc_codec *codec)
 {
 	unsigned int eq1_val;
 	unsigned int eq2_val;
 	unsigned int val_3d;
+	int bal_l, bal_r, hp_l, hp_r;
+	int max_boost, headroom_steps, i;
 
 	if (!codec || !wolfson_state.enabled)
 		return;
 
-	snd_soc_update_bits(codec, WM8994_OVERSAMPLING, WM8994_DAC_OSR128,
-			    wolfson_state.dac_osr128 ? WM8994_DAC_OSR128 : 0);
+	pm_runtime_get_sync(codec->dev);
+
+	if (wolfson_state.adc_osr128_override) {
+		snd_soc_update_bits(codec, WM8994_OVERSAMPLING,
+				    WM8994_DAC_OSR128 | WM8994_ADC_OSR128,
+				    (wolfson_state.dac_osr128 ? WM8994_DAC_OSR128 : 0) |
+				    (wolfson_state.adc_osr128 ? WM8994_ADC_OSR128 : 0));
+	} else {
+		snd_soc_update_bits(codec, WM8994_OVERSAMPLING,
+				    WM8994_DAC_OSR128,
+				    wolfson_state.dac_osr128 ? WM8994_DAC_OSR128 : 0);
+	}
+
+	if (wolfson_state.dac_direct) {
+		snd_soc_update_bits(codec, WM8994_OUTPUT_MIXER_1,
+				    WM8994_DAC1L_TO_HPOUT1L,
+				    WM8994_DAC1L_TO_HPOUT1L);
+		snd_soc_update_bits(codec, WM8994_OUTPUT_MIXER_2,
+				    WM8994_DAC1R_TO_HPOUT1R,
+				    WM8994_DAC1R_TO_HPOUT1R);
+		wm8994_update_class_w(codec);
+	}
+
+	if (wolfson_state.fll_tuning) {
+		snd_soc_update_bits(codec, WM8994_FLL1_CONTROL_4,
+				    WM8994_FLL1_LOOP_GAIN_MASK, 0x5);
+	}
+
+	snd_soc_update_bits(codec, WM8994_AIF1_DAC1_FILTERS_1,
+			    WM8994_AIF1DAC1_MONO,
+			    wolfson_state.mono_downmix ? WM8994_AIF1DAC1_MONO : 0);
+
+	bal_l = (wolfson_state.hp_balance > 0) ? -wolfson_state.hp_balance : 0;
+	bal_r = (wolfson_state.hp_balance < 0) ? wolfson_state.hp_balance : 0;
+	hp_l = clamp_t(int, WOLFSON_GAIN_ZERO_REG + wolfson_state.hp_gain_l +
+		       wolfson_state.hp_gain_db + bal_l, 0, 63);
+	hp_r = clamp_t(int, WOLFSON_GAIN_ZERO_REG + wolfson_state.hp_gain_r +
+		       wolfson_state.hp_gain_db + bal_r, 0, 63);
 
 	snd_soc_update_bits(codec, WM8994_LEFT_OUTPUT_VOLUME,
 			    0x3f | WM8994_HPOUT1_VU,
-			    (wolfson_state.hp_gain_l + WOLFSON_GAIN_ZERO_REG) |
-			    WM8994_HPOUT1_VU);
+			    hp_l | WM8994_HPOUT1_VU);
 	snd_soc_update_bits(codec, WM8994_RIGHT_OUTPUT_VOLUME,
 			    0x3f | WM8994_HPOUT1_VU,
-			    (wolfson_state.hp_gain_r + WOLFSON_GAIN_ZERO_REG) |
-			    WM8994_HPOUT1_VU);
+			    hp_r | WM8994_HPOUT1_VU);
 
 	snd_soc_update_bits(codec, WM8994_SPEAKER_VOLUME_LEFT,
 			    0x3f | WM8994_SPKOUT_VU,
@@ -108,6 +184,80 @@ static void wm8994_wolfson_apply_locked(struct snd_soc_codec *codec)
 			    0x3f | WM8994_SPKOUT_VU,
 			    (wolfson_state.spk_gain_r + WOLFSON_GAIN_ZERO_REG) |
 			    WM8994_SPKOUT_VU);
+
+	if (wolfson_state.spk_boost > 0) {
+		snd_soc_update_bits(codec, WM8994_CLASSD,
+				    WM8994_SPKOUTL_BOOST_MASK | WM8994_SPKOUTR_BOOST_MASK,
+				    ((wolfson_state.spk_boost & 0x7) << WM8994_SPKOUTL_BOOST_SHIFT) |
+				    ((wolfson_state.spk_boost & 0x7) << WM8994_SPKOUTR_BOOST_SHIFT));
+		wolfson_state.spk_boost_applied = true;
+	} else if (wolfson_state.spk_boost_applied) {
+		snd_soc_update_bits(codec, WM8994_CLASSD,
+				    WM8994_SPKOUTL_BOOST_MASK | WM8994_SPKOUTR_BOOST_MASK,
+				    0);
+		wolfson_state.spk_boost_applied = false;
+	}
+
+	if (wolfson_state.adc_hpf_override) {
+		snd_soc_update_bits(codec, WM8994_AIF1_ADC1_FILTERS,
+				    WM8994_AIF1ADC1L_HPF | WM8994_AIF1ADC1R_HPF |
+				    WM8994_AIF1ADC1_HPF_CUT_MASK,
+				    wolfson_state.adc_hpf_enable ?
+				    (WM8994_AIF1ADC1L_HPF | WM8994_AIF1ADC1R_HPF) : 0);
+	}
+
+	if (wolfson_state.drc_override) {
+		if (wolfson_state.drc_mode == 0 || wolfson_state.dac_drc_disable) {
+			snd_soc_update_bits(codec, WM8994_AIF1_DRC1_1,
+					    WM8994_AIF1DAC1_DRC_ENA, 0);
+		} else if (wolfson_state.drc_mode == 1) {
+			snd_soc_write(codec, WM8994_AIF1_DRC1_2, 0x0845);
+			snd_soc_write(codec, WM8994_AIF1_DRC1_3, 0x0018);
+			snd_soc_write(codec, WM8994_AIF1_DRC1_4, 0x0060);
+			snd_soc_write(codec, WM8994_AIF1_DRC1_5, 0x0000);
+			snd_soc_update_bits(codec, WM8994_AIF1_DRC1_1,
+					    WM8994_AIF1DAC1_DRC_ENA | WM8994_AIF1DRC1_ANTICLIP,
+					    WM8994_AIF1DAC1_DRC_ENA | WM8994_AIF1DRC1_ANTICLIP);
+		} else {
+			snd_soc_write(codec, WM8994_AIF1_DRC1_2, 0x0843);
+			snd_soc_write(codec, WM8994_AIF1_DRC1_3, 0x0028);
+			snd_soc_write(codec, WM8994_AIF1_DRC1_4, 0x0100);
+			snd_soc_write(codec, WM8994_AIF1_DRC1_5, 0x0000);
+			snd_soc_update_bits(codec, WM8994_AIF1_DRC1_1,
+					    WM8994_AIF1DAC1_DRC_ENA | WM8994_AIF1DRC1_ANTICLIP,
+					    WM8994_AIF1DAC1_DRC_ENA | WM8994_AIF1DRC1_ANTICLIP);
+		}
+	}
+
+	if (wolfson_state.ng_override && wolfson_state.noise_gate_disable) {
+		snd_soc_update_bits(codec, WM8958_AIF1_DAC1_NOISE_GATE,
+				    WM8958_AIF1DAC1_NG_ENA, 0);
+	}
+
+	max_boost = 0;
+	if (wolfson_state.eq_enable) {
+		for (i = 0; i < 5; i++) {
+			if (wolfson_state.eq_gains[i] > max_boost)
+				max_boost = wolfson_state.eq_gains[i];
+		}
+	}
+	headroom_steps = (max_boost * 8 + 2) / 3;
+	if (headroom_steps != wolfson_state.eq_headroom_applied) {
+		int delta_steps = headroom_steps - wolfson_state.eq_headroom_applied;
+		int dl = snd_soc_read(codec, WM8994_AIF1_DAC1_LEFT_VOLUME);
+		int dr = snd_soc_read(codec, WM8994_AIF1_DAC1_RIGHT_VOLUME);
+		if (dl >= 0 && dr >= 0) {
+			int nl = clamp_t(int, (dl & WM8994_AIF1DAC1L_VOL_MASK) - delta_steps, 0, 0xC0);
+			int nr = clamp_t(int, (dr & WM8994_AIF1DAC1R_VOL_MASK) - delta_steps, 0, 0xC0);
+			snd_soc_update_bits(codec, WM8994_AIF1_DAC1_LEFT_VOLUME,
+					    WM8994_AIF1DAC1L_VOL_MASK | WM8994_AIF1DAC1_VU,
+					    nl | WM8994_AIF1DAC1_VU);
+			snd_soc_update_bits(codec, WM8994_AIF1_DAC1_RIGHT_VOLUME,
+					    WM8994_AIF1DAC1R_VOL_MASK | WM8994_AIF1DAC1_VU,
+					    nr | WM8994_AIF1DAC1_VU);
+			wolfson_state.eq_headroom_applied = headroom_steps;
+		}
+	}
 
 	if (wolfson_state.eq_enable) {
 		eq1_val = ((wolfson_state.eq_gains[0] + WOLFSON_EQ_ZERO_REG) << 11) |
@@ -125,12 +275,14 @@ static void wm8994_wolfson_apply_locked(struct snd_soc_codec *codec)
 				    WM8994_AIF1DAC1_EQ_ENA, 0);
 	}
 
-	if (wolfson_state.stereo_expansion > 0)
-		val_3d = ((wolfson_state.stereo_expansion & 0xf) << 10) |
+	if (wolfson_state.stereo_3d_enable)
+		val_3d = ((wolfson_state.stereo_3d_gain & 0xf) << 10) |
 			 WM8994_AIF1DAC1_3D_ENA;
 	else
 		val_3d = 0;
 	snd_soc_update_bits(codec, WM8994_AIF1_DAC1_FILTERS_2, 0x3f00, val_3d);
+
+	pm_runtime_put(codec->dev);
 }
 
 static void wm8994_wolfson_sync(struct snd_soc_codec *codec)
@@ -146,7 +298,7 @@ static void wm8994_wolfson_sync(struct snd_soc_codec *codec)
 static ssize_t wolfson_version_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	return scnprintf(buf, PAGE_SIZE, "1.0\n");
+	return scnprintf(buf, PAGE_SIZE, "2.0\n");
 }
 
 static ssize_t wolfson_enabled_show(struct device *dev,
@@ -338,10 +490,265 @@ static ssize_t wolfson_stereo_exp_store(struct device *dev,
 
 	mutex_lock(&wolfson_mutex);
 	wolfson_state.stereo_expansion = val;
+	wolfson_state.stereo_3d_enable = (val > 0);
+	wolfson_state.stereo_3d_gain = val;
 	if (wolfson_state.enabled && wolfson_codec)
 		wm8994_wolfson_apply_locked(wolfson_codec);
 	mutex_unlock(&wolfson_mutex);
 	return count;
+}
+
+#define WOLFSON_BOOL_ATTR(_name, _field, _override) \
+static ssize_t wolfson_##_name##_show(struct device *dev, \
+				      struct device_attribute *attr, char *buf) \
+{ \
+	return scnprintf(buf, PAGE_SIZE, "%d\n", \
+			 wolfson_state._field ? 1 : 0); \
+} \
+static ssize_t wolfson_##_name##_store(struct device *dev, \
+				       struct device_attribute *attr, \
+				       const char *buf, size_t count) \
+{ \
+	unsigned int val; \
+	if (kstrtouint(buf, 0, &val) || val > 1) \
+		return -EINVAL; \
+	mutex_lock(&wolfson_mutex); \
+	wolfson_state._field = !!val; \
+	_override; \
+	if (wolfson_state.enabled && wolfson_codec) \
+		wm8994_wolfson_apply_locked(wolfson_codec); \
+	mutex_unlock(&wolfson_mutex); \
+	return count; \
+} \
+static DEVICE_ATTR(_name, 0644, wolfson_##_name##_show, wolfson_##_name##_store)
+
+WOLFSON_BOOL_ATTR(adc_osr128, adc_osr128, wolfson_state.adc_osr128_override = true);
+WOLFSON_BOOL_ATTR(dac_direct, dac_direct, (void)0);
+WOLFSON_BOOL_ATTR(fll_tuning, fll_tuning, (void)0);
+WOLFSON_BOOL_ATTR(mono_downmix, mono_downmix, (void)0);
+WOLFSON_BOOL_ATTR(noise_gate_disable, noise_gate_disable, wolfson_state.ng_override = true);
+WOLFSON_BOOL_ATTR(adc_hpf_enable, adc_hpf_enable, wolfson_state.adc_hpf_override = true);
+
+static ssize_t wolfson_stereo_3d_enable_show(struct device *dev,
+					     struct device_attribute *attr,
+					     char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 wolfson_state.stereo_3d_enable ? 1 : 0);
+}
+
+static ssize_t wolfson_stereo_3d_enable_store(struct device *dev,
+					      struct device_attribute *attr,
+					      const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val) || val > 1)
+		return -EINVAL;
+
+	mutex_lock(&wolfson_mutex);
+	wolfson_state.stereo_3d_enable = !!val;
+	wolfson_state.stereo_expansion = wolfson_state.stereo_3d_enable ?
+					 wolfson_state.stereo_3d_gain : 0;
+	if (wolfson_state.enabled && wolfson_codec)
+		wm8994_wolfson_apply_locked(wolfson_codec);
+	mutex_unlock(&wolfson_mutex);
+	return count;
+}
+
+static ssize_t wolfson_stereo_3d_gain_show(struct device *dev,
+					   struct device_attribute *attr,
+					   char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 wolfson_state.stereo_3d_gain);
+}
+
+static ssize_t wolfson_stereo_3d_gain_store(struct device *dev,
+					    struct device_attribute *attr,
+					    const char *buf, size_t count)
+{
+	long val;
+
+	if (kstrtol(buf, 10, &val) || val < 0 || val > 15)
+		return -EINVAL;
+
+	mutex_lock(&wolfson_mutex);
+	wolfson_state.stereo_3d_gain = (int)val;
+	if (wolfson_state.stereo_3d_enable)
+		wolfson_state.stereo_expansion = (int)val;
+	if (wolfson_state.enabled && wolfson_codec)
+		wm8994_wolfson_apply_locked(wolfson_codec);
+	mutex_unlock(&wolfson_mutex);
+	return count;
+}
+
+static ssize_t wolfson_dac_drc_disable_show(struct device *dev,
+					    struct device_attribute *attr,
+					    char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 wolfson_state.dac_drc_disable ? 1 : 0);
+}
+
+static ssize_t wolfson_dac_drc_disable_store(struct device *dev,
+					     struct device_attribute *attr,
+					     const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val) || val > 1)
+		return -EINVAL;
+
+	mutex_lock(&wolfson_mutex);
+	wolfson_state.dac_drc_disable = !!val;
+	wolfson_state.drc_mode = wolfson_state.dac_drc_disable ? 0 : 1;
+	wolfson_state.drc_override = true;
+	if (wolfson_state.enabled && wolfson_codec)
+		wm8994_wolfson_apply_locked(wolfson_codec);
+	mutex_unlock(&wolfson_mutex);
+	return count;
+}
+
+static ssize_t wolfson_drc_mode_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", wolfson_state.drc_mode);
+}
+
+static ssize_t wolfson_drc_mode_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	long val;
+
+	if (kstrtol(buf, 10, &val) || val < 0 || val > 2)
+		return -EINVAL;
+
+	mutex_lock(&wolfson_mutex);
+	wolfson_state.drc_mode = (int)val;
+	wolfson_state.dac_drc_disable = (wolfson_state.drc_mode == 0);
+	wolfson_state.drc_override = true;
+	if (wolfson_state.enabled && wolfson_codec)
+		wm8994_wolfson_apply_locked(wolfson_codec);
+	mutex_unlock(&wolfson_mutex);
+	return count;
+}
+
+static ssize_t wolfson_hp_balance_show(struct device *dev,
+				       struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", wolfson_state.hp_balance);
+}
+
+static ssize_t wolfson_hp_balance_store(struct device *dev,
+					struct device_attribute *attr,
+					const char *buf, size_t count)
+{
+	long val;
+
+	if (kstrtol(buf, 10, &val) || val < -10 || val > 10)
+		return -EINVAL;
+
+	mutex_lock(&wolfson_mutex);
+	wolfson_state.hp_balance = (int)val;
+	if (wolfson_state.enabled && wolfson_codec)
+		wm8994_wolfson_apply_locked(wolfson_codec);
+	mutex_unlock(&wolfson_mutex);
+	return count;
+}
+
+static ssize_t wolfson_hp_gain_db_show(struct device *dev,
+				       struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", wolfson_state.hp_gain_db);
+}
+
+static ssize_t wolfson_hp_gain_db_store(struct device *dev,
+					struct device_attribute *attr,
+					const char *buf, size_t count)
+{
+	long val;
+
+	if (kstrtol(buf, 10, &val) || val < -12 || val > 12)
+		return -EINVAL;
+
+	mutex_lock(&wolfson_mutex);
+	wolfson_state.hp_gain_db = (int)val;
+	if (wolfson_state.enabled && wolfson_codec)
+		wm8994_wolfson_apply_locked(wolfson_codec);
+	mutex_unlock(&wolfson_mutex);
+	return count;
+}
+
+static ssize_t wolfson_spk_boost_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", wolfson_state.spk_boost);
+}
+
+static ssize_t wolfson_spk_boost_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	long val;
+
+	if (kstrtol(buf, 10, &val) || val < 0 || val > 6)
+		return -EINVAL;
+
+	mutex_lock(&wolfson_mutex);
+	wolfson_state.spk_boost = (int)val;
+	if (wolfson_state.enabled && wolfson_codec)
+		wm8994_wolfson_apply_locked(wolfson_codec);
+	mutex_unlock(&wolfson_mutex);
+	return count;
+}
+
+static ssize_t wolfson_status_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct snd_soc_codec *codec;
+	int osr, mix1, mix2, fll4, fll5, hpl, hpr, eq1, flt1, drc1, ng1, dac1l;
+	int flt2, classd, adc1f;
+	int drc_mode, hp_bal;
+
+	mutex_lock(&wolfson_mutex);
+	codec = wolfson_codec;
+	drc_mode = wolfson_state.drc_mode;
+	hp_bal = wolfson_state.hp_balance;
+	if (!codec) {
+		mutex_unlock(&wolfson_mutex);
+		return scnprintf(buf, PAGE_SIZE, "offline\n");
+	}
+	pm_runtime_get_sync(codec->dev);
+	osr = snd_soc_read(codec, WM8994_OVERSAMPLING);
+	mix1 = snd_soc_read(codec, WM8994_OUTPUT_MIXER_1);
+	mix2 = snd_soc_read(codec, WM8994_OUTPUT_MIXER_2);
+	fll4 = snd_soc_read(codec, WM8994_FLL1_CONTROL_4);
+	fll5 = snd_soc_read(codec, WM8994_FLL1_CONTROL_5);
+	hpl = snd_soc_read(codec, WM8994_LEFT_OUTPUT_VOLUME);
+	hpr = snd_soc_read(codec, WM8994_RIGHT_OUTPUT_VOLUME);
+	eq1 = snd_soc_read(codec, WM8994_AIF1_DAC1_EQ_GAINS_1);
+	flt1 = snd_soc_read(codec, WM8994_AIF1_DAC1_FILTERS_1);
+	drc1 = snd_soc_read(codec, WM8994_AIF1_DRC1_1);
+	ng1 = snd_soc_read(codec, WM8958_AIF1_DAC1_NOISE_GATE);
+	dac1l = snd_soc_read(codec, WM8994_AIF1_DAC1_LEFT_VOLUME);
+	flt2 = snd_soc_read(codec, WM8994_AIF1_DAC1_FILTERS_2);
+	classd = snd_soc_read(codec, WM8994_CLASSD);
+	adc1f = snd_soc_read(codec, WM8994_AIF1_ADC1_FILTERS);
+	pm_runtime_put(codec->dev);
+	mutex_unlock(&wolfson_mutex);
+
+	return scnprintf(buf, PAGE_SIZE,
+			 "OSR=0x%04x (DAC128=%d ADC128=%d) "
+			 "MIX1=0x%04x MIX2=0x%04x (DAC_Direct=%d) "
+			 "FLL1_CTRL4=0x%04x FLL1_CTRL5=0x%04x HPL=0x%04x HPR=0x%04x "
+			 "EQ1=0x%04x FLT1=0x%04x DRC1=0x%04x NG1=0x%04x DAC1L=0x%04x "
+			 "FLT2=0x%04x CLASSD=0x%04x ADC1F=0x%04x DRC_MODE=%d HP_BAL=%d\n",
+			 osr, !!(osr & WM8994_DAC_OSR128), !!(osr & WM8994_ADC_OSR128),
+			 mix1, mix2, !!((mix1 & WM8994_DAC1L_TO_HPOUT1L) && (mix2 & WM8994_DAC1R_TO_HPOUT1R)),
+			 fll4, fll5, hpl, hpr, eq1, flt1, drc1, ng1, dac1l,
+			 flt2, classd, adc1f, drc_mode, hp_bal);
 }
 
 static DEVICE_ATTR(version, 0444, wolfson_version_show, NULL);
@@ -350,24 +757,53 @@ static DEVICE_ATTR(dac_osr128, 0644, wolfson_dac_osr128_show,
 		   wolfson_dac_osr128_store);
 static DEVICE_ATTR(headphone_gain, 0644, wolfson_hp_gain_show,
 		   wolfson_hp_gain_store);
+static DEVICE_ATTR(headphone_gain_db, 0644, wolfson_hp_gain_db_show,
+		   wolfson_hp_gain_db_store);
+static DEVICE_ATTR(hp_balance, 0644, wolfson_hp_balance_show,
+		   wolfson_hp_balance_store);
 static DEVICE_ATTR(speaker_gain, 0644, wolfson_spk_gain_show,
 		   wolfson_spk_gain_store);
+static DEVICE_ATTR(speaker_boost, 0644, wolfson_spk_boost_show,
+		   wolfson_spk_boost_store);
 static DEVICE_ATTR(eq_enable, 0644, wolfson_eq_enable_show,
 		   wolfson_eq_enable_store);
 static DEVICE_ATTR(eq_gains, 0644, wolfson_eq_gains_show,
 		   wolfson_eq_gains_store);
 static DEVICE_ATTR(stereo_expansion, 0644, wolfson_stereo_exp_show,
 		   wolfson_stereo_exp_store);
+static DEVICE_ATTR(stereo_3d_enable, 0644, wolfson_stereo_3d_enable_show,
+		   wolfson_stereo_3d_enable_store);
+static DEVICE_ATTR(stereo_3d_gain, 0644, wolfson_stereo_3d_gain_show,
+		   wolfson_stereo_3d_gain_store);
+static DEVICE_ATTR(dac_drc_disable, 0644, wolfson_dac_drc_disable_show,
+		   wolfson_dac_drc_disable_store);
+static DEVICE_ATTR(drc_mode, 0644, wolfson_drc_mode_show,
+		   wolfson_drc_mode_store);
+static DEVICE_ATTR(status, 0444, wolfson_status_show, NULL);
 
 static struct attribute *wolfson_sound_attrs[] = {
 	&dev_attr_version.attr,
 	&dev_attr_enabled.attr,
 	&dev_attr_dac_osr128.attr,
+	&dev_attr_adc_osr128.attr,
+	&dev_attr_dac_direct.attr,
+	&dev_attr_fll_tuning.attr,
 	&dev_attr_headphone_gain.attr,
+	&dev_attr_headphone_gain_db.attr,
+	&dev_attr_hp_balance.attr,
 	&dev_attr_speaker_gain.attr,
+	&dev_attr_speaker_boost.attr,
 	&dev_attr_eq_enable.attr,
 	&dev_attr_eq_gains.attr,
+	&dev_attr_mono_downmix.attr,
+	&dev_attr_dac_drc_disable.attr,
+	&dev_attr_drc_mode.attr,
+	&dev_attr_noise_gate_disable.attr,
 	&dev_attr_stereo_expansion.attr,
+	&dev_attr_stereo_3d_enable.attr,
+	&dev_attr_stereo_3d_gain.attr,
+	&dev_attr_adc_hpf_enable.attr,
+	&dev_attr_status.attr,
 	NULL,
 };
 
@@ -2553,8 +2989,10 @@ static int _wm8994_set_fll(struct snd_soc_codec *codec, int id, int src,
 			    WM8994_FLL1_K_MASK, fll.k);
 
 	snd_soc_update_bits(codec, WM8994_FLL1_CONTROL_4 + reg_offset,
-			    WM8994_FLL1_N_MASK,
-				    fll.n << WM8994_FLL1_N_SHIFT);
+			    WM8994_FLL1_N_MASK |
+			    (wolfson_state.fll_tuning ? WM8994_FLL1_LOOP_GAIN_MASK : 0),
+			    (fll.n << WM8994_FLL1_N_SHIFT) |
+			    (wolfson_state.fll_tuning ? 0x5 : 0x0));
 
 	snd_soc_update_bits(codec, WM8994_FLL1_CONTROL_5 + reg_offset,
 			    WM8994_FLL1_REFCLK_DIV_MASK |
@@ -3168,6 +3606,8 @@ static int wm8994_hw_params(struct snd_pcm_substream *substream,
 			break;
 		}
 	}
+
+	wm8994_wolfson_sync(codec);
 
 	return 0;
 }
