@@ -203,7 +203,8 @@ int getOp2MemValue(int opcode, struct pt_regs* regs, int rex, u8* extraBytes, un
 		int extraLen = decodeMemAddress(opcode, regs, rex, extraBytes, &memAddr);
 
 		if (memAddr) {
-			copy_from_user((void *)data, (const void __user *)memAddr, sizeof(unsigned long));
+			if (copy_from_user((void *)data, (const void __user *)memAddr, sizeof(unsigned long)))
+				return -1;
 			*value = *(unsigned long*)data;
 			return extraLen;
 		}
@@ -221,7 +222,8 @@ int getOp2XMMValue(int opcode, struct pt_regs* regs, int rex, u8* extraBytes, ss
 		int extraLen = decodeMemAddress(opcode, regs, rex, extraBytes, &memAddr);
 
 		if (memAddr) {
-			copy_from_user((void *)data, (const void __user *)memAddr, sizeof(ssp_m128));
+			if (copy_from_user((void *)data, (const void __user *)memAddr, sizeof(ssp_m128)))
+				return -1;
 			*value = *(ssp_m128*)data;
 			return extraLen;
 		}
