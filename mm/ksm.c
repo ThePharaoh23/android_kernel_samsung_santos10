@@ -26,6 +26,7 @@
 #include <linux/jhash.h>
 #include <linux/delay.h>
 #include <linux/kthread.h>
+#include <linux/timer.h>
 #include <linux/wait.h>
 #include <linux/slab.h>
 #include <linux/rbtree.h>
@@ -188,6 +189,9 @@ static unsigned int ksm_thread_pages_to_scan = 100;
 
 /* Milliseconds ksmd should sleep between batches */
 static unsigned int ksm_thread_sleep_millisecs = 20;
+
+/* Use deferrable timer so ksmd does not wake idle CPUs from deep sleep */
+static unsigned int ksm_use_deferred_timer = 1;
 
 #define KSM_RUN_STOP	0
 #define KSM_RUN_MERGE	1
@@ -1432,6 +1436,30 @@ static int ksmd_should_run(void)
 	return (ksm_run & KSM_RUN_MERGE) && !list_empty(&ksm_mm_head.mm_list);
 }
 
+static void ksm_deferrable_timeout_fn(unsigned long data)
+{
+	wake_up_process((struct task_struct *)data);
+}
+
+static void ksm_sleep(unsigned long timeout)
+{
+	if (ksm_use_deferred_timer) {
+		struct timer_list timer;
+
+		init_timer_deferrable(&timer);
+		timer.expires = jiffies + timeout;
+		timer.function = ksm_deferrable_timeout_fn;
+		timer.data = (unsigned long)current;
+		set_current_state(TASK_INTERRUPTIBLE);
+		add_timer(&timer);
+		schedule();
+		del_timer_sync(&timer);
+		__set_current_state(TASK_RUNNING);
+	} else {
+		schedule_timeout_interruptible(timeout);
+	}
+}
+
 static int ksm_scan_thread(void *nothing)
 {
 	set_freezable();
@@ -1446,7 +1474,7 @@ static int ksm_scan_thread(void *nothing)
 		try_to_freeze();
 
 		if (ksmd_should_run()) {
-			schedule_timeout_interruptible(
+			ksm_sleep(
 				msecs_to_jiffies(ksm_thread_sleep_millisecs));
 		} else {
 			wait_event_freezable(ksm_thread_wait,
@@ -1971,9 +1999,32 @@ static ssize_t full_scans_show(struct kobject *kobj,
 }
 KSM_ATTR_RO(full_scans);
 
+static ssize_t deferred_timer_show(struct kobject *kobj,
+				  struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%u\n", ksm_use_deferred_timer);
+}
+
+static ssize_t deferred_timer_store(struct kobject *kobj,
+				   struct kobj_attribute *attr,
+				   const char *buf, size_t count)
+{
+	unsigned long enable;
+	int err;
+
+	err = kstrtoul(buf, 10, &enable);
+	if (err || enable > 1)
+		return -EINVAL;
+
+	ksm_use_deferred_timer = enable;
+	return count;
+}
+KSM_ATTR(deferred_timer);
+
 static struct attribute *ksm_attrs[] = {
 	&sleep_millisecs_attr.attr,
 	&pages_to_scan_attr.attr,
+	&deferred_timer_attr.attr,
 	&run_attr.attr,
 	&pages_shared_attr.attr,
 	&pages_sharing_attr.attr,
