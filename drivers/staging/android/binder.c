@@ -31,6 +31,7 @@
 #include <linux/poll.h>
 #include <linux/debugfs.h>
 #include <linux/rbtree.h>
+#include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
@@ -387,7 +388,8 @@ enum {
 	BINDER_LOOPER_STATE_EXITED      = 0x04,
 	BINDER_LOOPER_STATE_INVALID     = 0x08,
 	BINDER_LOOPER_STATE_WAITING     = 0x10,
-	BINDER_LOOPER_STATE_NEED_RETURN = 0x20
+	BINDER_LOOPER_STATE_NEED_RETURN = 0x20,
+	BINDER_LOOPER_STATE_POLL        = 0x40
 };
 
 struct binder_thread {
@@ -403,6 +405,7 @@ struct binder_thread {
 		/* we are also waiting on */
 	wait_queue_head_t wait;
 	struct binder_stats stats;
+	struct rcu_head rcu;
 };
 
 struct binder_transaction {
@@ -3302,7 +3305,10 @@ static int binder_free_thread(struct binder_proc *proc,
 	if (send_reply)
 		binder_send_failed_reply(send_reply, BR_DEAD_REPLY);
 	binder_release_work(&thread->todo);
-	kfree(thread);
+	if ((thread->looper & BINDER_LOOPER_STATE_POLL) ||
+	    waitqueue_active(&thread->wait))
+		wake_up_poll(&thread->wait, POLLHUP | POLLFREE);
+	kfree_rcu(thread, rcu);
 	binder_stats_deleted(BINDER_STAT_THREAD);
 	return active_transactions;
 }
@@ -3320,6 +3326,8 @@ static unsigned int binder_poll(struct file *filp,
 
 	wait_for_proc_work = thread->transaction_stack == NULL &&
 		list_empty(&thread->todo) && thread->return_error == BR_OK;
+	if (!wait_for_proc_work)
+		thread->looper |= BINDER_LOOPER_STATE_POLL;
 
 	binder_unlock(__func__);
 
