@@ -1285,13 +1285,16 @@ static int fanout_add(struct sock *sk, u16 id, u16 type_flags)
 		return -EINVAL;
 	}
 
-	if (!po->running)
-		return -EINVAL;
-
-	if (po->fanout)
-		return -EALREADY;
-
 	mutex_lock(&fanout_mutex);
+	lock_sock(sk);
+
+	err = -EINVAL;
+	if (!po->running)
+		goto out;
+
+	err = -EALREADY;
+	if (po->fanout)
+		goto out;
 	match = NULL;
 	list_for_each_entry(f, &fanout_list, list) {
 		if (f->id == id &&
@@ -1338,6 +1341,7 @@ static int fanout_add(struct sock *sk, u16 id, u16 type_flags)
 		}
 	}
 out:
+	release_sock(sk);
 	mutex_unlock(&fanout_mutex);
 	return err;
 }
@@ -1714,7 +1718,8 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 	int skb_len = skb->len;
 	unsigned int snaplen, res;
 	unsigned long status = TP_STATUS_USER;
-	unsigned short macoff, netoff, hdrlen;
+	unsigned short macoff, hdrlen;
+	unsigned int netoff;
 	struct sk_buff *copy_skb = NULL;
 	struct timeval tv;
 	struct timespec ts;
@@ -1759,6 +1764,8 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 			po->tp_reserve;
 		macoff = netoff - maclen;
 	}
+	if (netoff > USHRT_MAX)
+		goto drop_n_restore;
 	if (po->tp_version <= TPACKET_V2) {
 		if (macoff + snaplen > po->rx_ring.frame_size) {
 			if (po->copy_thresh &&
@@ -3105,17 +3112,22 @@ packet_setsockopt(struct socket *sock, int level, int optname, char __user *optv
 
 		if (optlen != sizeof(val))
 			return -EINVAL;
-		if (po->rx_ring.pg_vec || po->tx_ring.pg_vec)
-			return -EBUSY;
 		if (copy_from_user(&val, optval, sizeof(val)))
 			return -EFAULT;
+		lock_sock(sk);
+		if (po->rx_ring.pg_vec || po->tx_ring.pg_vec) {
+			release_sock(sk);
+			return -EBUSY;
+		}
 		switch (val) {
 		case TPACKET_V1:
 		case TPACKET_V2:
 		case TPACKET_V3:
 			po->tp_version = val;
+			release_sock(sk);
 			return 0;
 		default:
+			release_sock(sk);
 			return -EINVAL;
 		}
 	}
@@ -3125,11 +3137,15 @@ packet_setsockopt(struct socket *sock, int level, int optname, char __user *optv
 
 		if (optlen != sizeof(val))
 			return -EINVAL;
-		if (po->rx_ring.pg_vec || po->tx_ring.pg_vec)
-			return -EBUSY;
 		if (copy_from_user(&val, optval, sizeof(val)))
 			return -EFAULT;
+		lock_sock(sk);
+		if (po->rx_ring.pg_vec || po->tx_ring.pg_vec) {
+			release_sock(sk);
+			return -EBUSY;
+		}
 		po->tp_reserve = val;
+		release_sock(sk);
 		return 0;
 	}
 	case PACKET_LOSS:
@@ -3138,11 +3154,15 @@ packet_setsockopt(struct socket *sock, int level, int optname, char __user *optv
 
 		if (optlen != sizeof(val))
 			return -EINVAL;
-		if (po->rx_ring.pg_vec || po->tx_ring.pg_vec)
-			return -EBUSY;
 		if (copy_from_user(&val, optval, sizeof(val)))
 			return -EFAULT;
+		lock_sock(sk);
+		if (po->rx_ring.pg_vec || po->tx_ring.pg_vec) {
+			release_sock(sk);
+			return -EBUSY;
+		}
 		po->tp_loss = !!val;
+		release_sock(sk);
 		return 0;
 	}
 	case PACKET_AUXDATA:
@@ -3632,6 +3652,14 @@ static int packet_set_ring(struct sock *sk, union tpacket_req_u *req_u,
 					po->tp_reserve))
 			goto out;
 		if (unlikely(req->tp_frame_size & (TPACKET_ALIGNMENT - 1)))
+			goto out;
+		if (unlikely(po->tp_version >= TPACKET_V3 &&
+			     (int)(req->tp_block_size -
+				   BLK_PLUS_PRIV(req_u->req3.tp_sizeof_priv)) <= 0))
+			goto out;
+		if (unlikely(po->tp_version >= TPACKET_V3 &&
+			     req_u->req3.tp_sizeof_priv >
+			     req->tp_block_size - BLK_HDR_LEN))
 			goto out;
 
 		rb->frames_per_block = req->tp_block_size/req->tp_frame_size;
