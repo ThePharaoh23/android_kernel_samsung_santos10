@@ -76,6 +76,8 @@ static atomic_t g_display_access_count;
 static atomic_t g_graphics_access_count;
 atomic_t g_videoenc_access_count;
 atomic_t g_videodec_access_count;
+unsigned long ospm_gfx_down_count;
+EXPORT_SYMBOL(ospm_gfx_down_count);
 
 
 extern u32 DISP_PLANEB_STATUS;
@@ -1490,6 +1492,8 @@ void ospm_power_graphics_island_down(int hw_islands)
 		if (pmu_nc_set_power_state(gfx_islands,
 			OSPM_ISLAND_DOWN, APM_REG_TYPE))
 			BUG();
+		if (gfx_islands & OSPM_GRAPHICS_ISLAND)
+			ospm_gfx_down_count++;
 
 		spin_unlock_irqrestore(&dev_priv->ospm_lock, flags);
 		spin_unlock_irqrestore(&dev_priv->irqmask_lock, irqflags);
@@ -1606,6 +1610,8 @@ void ospm_power_island_down(int hw_islands)
 		if (pmu_nc_set_power_state(gfx_islands,
 			OSPM_ISLAND_DOWN, APM_REG_TYPE))
 			BUG();
+		if (gfx_islands & OSPM_GRAPHICS_ISLAND)
+			ospm_gfx_down_count++;
 
 		spin_unlock_irqrestore(&dev_priv->ospm_lock, flags);
 

@@ -40,6 +40,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */ /**************************************************************************/
 
 #include <stddef.h>
+#include <linux/kernel.h>
+#include <linux/moduleparam.h>
 
 #include "sgxdefs.h"
 #include "services_headers.h"
@@ -54,6 +56,43 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #endif
 
 extern IMG_UINT32 g_ui32HostIRQCountSample;
+
+static unsigned int sgx_apm_latency_ms = 100;
+static PVRSRV_SGXDEV_INFO *gpsSGXTimingDevInfo;
+static IMG_UINT32 gui32LastUKernelFreq = 1000;
+
+static IMG_UINT32 sgx_calc_apm_sample_rate(IMG_UINT32 uKernelFreq, unsigned int latency_ms)
+{
+	if (latency_ms < 2)
+		latency_ms = 2;
+	else if (latency_ms > 2000)
+		latency_ms = 2000;
+	return (uKernelFreq * latency_ms / 1000) + 1;
+}
+
+static int sgx_apm_latency_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int v;
+	int ret = kstrtouint(val, 0, &v);
+	if (ret)
+		return ret;
+	if (v < 2)
+		v = 2;
+	else if (v > 2000)
+		v = 2000;
+	sgx_apm_latency_ms = v;
+	if (gpsSGXTimingDevInfo && gpsSGXTimingDevInfo->psSGXHostCtl) {
+		gpsSGXTimingDevInfo->psSGXHostCtl->ui32ActivePowManSampleRate =
+			sgx_calc_apm_sample_rate(gui32LastUKernelFreq, v);
+	}
+	return 0;
+}
+
+static const struct kernel_param_ops sgx_apm_latency_ops = {
+	.set = sgx_apm_latency_set,
+	.get = param_get_uint,
+};
+module_param_cb(apm_latency_ms, &sgx_apm_latency_ops, &sgx_apm_latency_ms, 0644);
 
 #if defined(SUPPORT_HW_RECOVERY)
 static PVRSRV_ERROR SGXAddTimer(PVRSRV_DEVICE_NODE		*psDeviceNode,
@@ -172,19 +211,13 @@ static PVRSRV_ERROR SGXUpdateTimingInfo(PVRSRV_DEVICE_NODE	*psDeviceNode)
 			 MAKEUNIQUETAG(psDevInfo->psKernelSGXHostCtlMemInfo));
 #endif /* PDUMP */
 
+	gpsSGXTimingDevInfo = psDevInfo;
+	gui32LastUKernelFreq = psSGXTimingInfo->ui32uKernelFreq;
+
 	if (psSGXTimingInfo->bEnableActivePM)
 	{
 		ui32ActivePowManSampleRate =
-			psSGXTimingInfo->ui32uKernelFreq * psSGXTimingInfo->ui32ActivePowManLatencyms / 1000;
-		/*
-			ui32ActivePowerCounter has the value 0 when SGX is not idle.
-			When SGX becomes idle, the value of ui32ActivePowerCounter is changed from 0 to ui32ActivePowManSampleRate.
-			The ukernel timer routine decrements the value of ui32ActivePowerCounter if it is not 0.
-			When the ukernel timer decrements ui32ActivePowerCounter from 1 to 0, the ukernel timer will
-				request power down.
-			Therefore the minimum value of ui32ActivePowManSampleRate is 1.
-		*/
-		ui32ActivePowManSampleRate += 1;
+			sgx_calc_apm_sample_rate(psSGXTimingInfo->ui32uKernelFreq, sgx_apm_latency_ms);
 	}
 	else
 	{
