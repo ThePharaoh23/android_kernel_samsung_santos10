@@ -57,7 +57,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 extern IMG_UINT32 g_ui32HostIRQCountSample;
 
-static unsigned int sgx_apm_latency_ms = 100;
+static unsigned int sgx_apm_latency_ms = 500;
 static PVRSRV_SGXDEV_INFO *gpsSGXTimingDevInfo;
 static IMG_UINT32 gui32LastUKernelFreq = 1000;
 

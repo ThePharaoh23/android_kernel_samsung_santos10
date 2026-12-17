@@ -60,7 +60,7 @@ extern struct drm_device *gpDrmDevice;
 #ifdef CONFIG_GFX_ON_GI
 #define SYS_SGX_ACTIVE_POWER_LATENCY_MS                (50)
 #else
-#define SYS_SGX_ACTIVE_POWER_LATENCY_MS                (100)
+#define SYS_SGX_ACTIVE_POWER_LATENCY_MS                (500)
 #endif
 
 #if defined(SUPPORT_DRI_DRM_EXT)
