@@ -1065,6 +1065,8 @@ void mxt_atch_init(struct mxt_data *data)
 	}
 }
 
+#define MXT_ACTIVE_ACQ_INT_MS		8
+
 static void mxt_apply_stable_config(struct mxt_data *data)
 {
 	if (!data->objects)
@@ -1076,7 +1078,7 @@ static void mxt_apply_stable_config(struct mxt_data *data)
 	 * restore stable drift/power/touchkey defaults after init and resume.
 	 */
 	mxt_write_object(data, MXT_PROCG_NOISESUPPRESSION_T62, 0, 0);
-	mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, 12);
+	mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, MXT_ACTIVE_ACQ_INT_MS);
 	mxt_write_object(data, MXT_GEN_ACQUISITIONCONFIG_T8, 2, 5);
 	mxt_write_object(data, MXT_GEN_ACQUISITIONCONFIG_T8, 3, 10);
 	mxt_write_object(data, MXT_TOUCH_KEYARRAY_T15, 0, 135);
@@ -1330,7 +1332,7 @@ static void mxt_treat_T57_object(struct mxt_data *data,
 				/* Battery Mode Overflow Recovery */
 				if (!data->atch.prev_chargin_status) {
 					mxt_write_object(data,
-						MXT_GEN_POWERCONFIG_T7, 1, 12);
+						MXT_GEN_POWERCONFIG_T7, 1, MXT_ACTIVE_ACQ_INT_MS);
 					mxt_write_object(data,
 						MXT_SPT_CTECONFIG_T46, 2, 8);
 					mxt_write_object(data,
@@ -1512,7 +1514,7 @@ static void mxt_treat_T61_object(struct mxt_data *data,
 		data->atch.bigpalm_enable = 1;
 		if (!data->atch.prev_chargin_status) {
 			mxt_write_object(data, MXT_SPT_DYNAMICCONFIGURATIONCONTROLLER_T70, 0, 3);
-			mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, 12);
+			mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, MXT_ACTIVE_ACQ_INT_MS);
 			mxt_write_object(data, MXT_SPT_CTECONFIG_T46, 2, 8);
 			mxt_write_object(data, MXT_SPT_CTECONFIG_T46, 3, 10);
 			mxt_write_object(data, MXT_TOUCH_MULTITOUCHSCREEN_T9, 7, 45);
@@ -1533,7 +1535,7 @@ static void mxt_treat_T61_object(struct mxt_data *data,
 						MXT_T61_TIMER_CMD_START,
 						data->atch.calgood_time * 1000);
 		if (!data->atch.prev_chargin_status)
-			mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, 12);
+			mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, MXT_ACTIVE_ACQ_INT_MS);
 		data->atch.calgood = 1;
 	}
 }
@@ -1561,7 +1563,7 @@ static void mxt_ta_config_work_func(struct work_struct *work)
 		mxt_write_object(data,
 			MXT_SPT_DYNAMICCONFIGURATIONCONTROLLER_T70 + 7,
 			1, 0);
-		mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, 12);
+		mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, MXT_ACTIVE_ACQ_INT_MS);
 		mxt_write_object(data,
 			MXT_PROCG_NOISESUPPRESSION_T62, 3, 8);
 		dev_dbg(&data->client->dev, "T46 TA config write\n");
@@ -1572,7 +1574,7 @@ static void mxt_ta_config_work_func(struct work_struct *work)
 		mxt_write_object(data,
 			MXT_SPT_DYNAMICCONFIGURATIONCONTROLLER_T70 + 7,
 			1, 7);
-		mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, 12);
+		mxt_write_object(data, MXT_GEN_POWERCONFIG_T7, 1, MXT_ACTIVE_ACQ_INT_MS);
 		mxt_write_object(data, MXT_PROCG_NOISESUPPRESSION_T62,
 			3, 24);
 		dev_dbg(&data->client->dev, "T46 BATT config write\n");
