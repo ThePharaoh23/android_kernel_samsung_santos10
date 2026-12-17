@@ -30,6 +30,7 @@
 #include <linux/kthread.h>
 #include <linux/slab.h>
 #include <linux/kernel_stat.h>
+#include <linux/input.h>
 #include <asm/cputime.h>
 
 #define CREATE_TRACE_POINTS
@@ -624,6 +625,8 @@ static void cpufreq_interactive_boost(void)
 
 	for_each_online_cpu(i) {
 		pcpu = &per_cpu(cpuinfo, i);
+		if (!pcpu->governor_enabled)
+			continue;
 		spin_lock_irqsave(&pcpu->target_freq_lock, flags[1]);
 		if (pcpu->target_freq < hispeed_freq) {
 			pcpu->target_freq = hispeed_freq;
@@ -1209,9 +1212,104 @@ static void cpufreq_interactive_nop_timer(unsigned long data)
 {
 }
 
+static DEFINE_SPINLOCK(touch_boost_lock);
+static u64 last_touch_boost_us;
+static int touch_boost_enabled = 1;
+module_param(touch_boost_enabled, int, 0644);
+
+static void cpufreq_interactive_input_event(struct input_handle *handle,
+					    unsigned int type,
+					    unsigned int code, int value)
+{
+	u64 now;
+	unsigned long flags;
+
+	if (!touch_boost_enabled || active_count <= 0 || !hispeed_freq)
+		return;
+
+	if (type != EV_ABS)
+		return;
+
+	if (code != ABS_MT_POSITION_X && code != ABS_MT_POSITION_Y &&
+	    !(code == ABS_MT_TRACKING_ID && value >= 0))
+		return;
+
+	spin_lock_irqsave(&touch_boost_lock, flags);
+	now = ktime_to_us(ktime_get());
+	if (now - last_touch_boost_us < 40000) {
+		spin_unlock_irqrestore(&touch_boost_lock, flags);
+		return;
+	}
+	last_touch_boost_us = now;
+	spin_unlock_irqrestore(&touch_boost_lock, flags);
+
+	boostpulse_endtime = now + boostpulse_duration_val;
+	cpufreq_interactive_boost();
+}
+
+static int cpufreq_interactive_input_connect(struct input_handler *handler,
+					     struct input_dev *dev,
+					     const struct input_device_id *id)
+{
+	struct input_handle *handle;
+	int error;
+
+	handle = kzalloc(sizeof(*handle), GFP_KERNEL);
+	if (!handle)
+		return -ENOMEM;
+
+	handle->dev = dev;
+	handle->handler = handler;
+	handle->name = "cpufreq_interactive_touch";
+
+	error = input_register_handle(handle);
+	if (error)
+		goto err2;
+
+	error = input_open_device(handle);
+	if (error)
+		goto err1;
+
+	return 0;
+err1:
+	input_unregister_handle(handle);
+err2:
+	kfree(handle);
+	return error;
+}
+
+static void cpufreq_interactive_input_disconnect(struct input_handle *handle)
+{
+	input_close_device(handle);
+	input_unregister_handle(handle);
+	kfree(handle);
+}
+
+static const struct input_device_id cpufreq_interactive_ids[] = {
+	{
+		.flags = INPUT_DEVICE_ID_MATCH_EVBIT |
+			 INPUT_DEVICE_ID_MATCH_ABSBIT,
+		.evbit = { BIT_MASK(EV_ABS) },
+		.absbit = { [BIT_WORD(ABS_MT_POSITION_X)] =
+			    BIT_MASK(ABS_MT_POSITION_X) },
+	},
+	{ },
+};
+
+static struct input_handler cpufreq_interactive_input_handler = {
+	.event		= cpufreq_interactive_input_event,
+	.connect	= cpufreq_interactive_input_connect,
+	.disconnect	= cpufreq_interactive_input_disconnect,
+	.name		= "cpufreq_interactive_touch",
+	.id_table	= cpufreq_interactive_ids,
+};
+
+static bool input_handler_registered;
+
 static int __init cpufreq_interactive_init(void)
 {
 	unsigned int i;
+	int rc;
 	struct cpufreq_interactive_cpuinfo *pcpu;
 	struct sched_param param = { .sched_priority = MAX_RT_PRIO-1 };
 
@@ -1244,7 +1342,12 @@ static int __init cpufreq_interactive_init(void)
 	/* NB: wake up so the thread does not look hung to the freezer */
 	wake_up_process(speedchange_task);
 
-	return cpufreq_register_governor(&cpufreq_gov_interactive);
+	rc = cpufreq_register_governor(&cpufreq_gov_interactive);
+	if (!rc) {
+		if (!input_register_handler(&cpufreq_interactive_input_handler))
+			input_handler_registered = true;
+	}
+	return rc;
 }
 
 #ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_INTERACTIVE
@@ -1255,6 +1358,10 @@ module_init(cpufreq_interactive_init);
 
 static void __exit cpufreq_interactive_exit(void)
 {
+	if (input_handler_registered) {
+		input_unregister_handler(&cpufreq_interactive_input_handler);
+		input_handler_registered = false;
+	}
 	cpufreq_unregister_governor(&cpufreq_gov_interactive);
 	kthread_stop(speedchange_task);
 	put_task_struct(speedchange_task);
