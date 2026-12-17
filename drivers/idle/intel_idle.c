@@ -67,6 +67,11 @@
 #include <asm/msr.h>
 #include <asm/intel-mid.h>
 
+#ifdef CONFIG_HAS_EARLYSUSPEND
+#include <linux/earlysuspend.h>
+#include <linux/pm_qos.h>
+#endif
+
 #include <asm/sec_addon.h>
 
 #ifdef CONFIG_XEN
@@ -921,6 +926,65 @@ module_init(intel_idle_init);
 module_exit(intel_idle_exit);
 
 module_param(max_cstate, int, 0444);
+
+#ifdef CONFIG_HAS_EARLYSUSPEND
+static int screen_on_dma_latency_us = 50;
+static struct pm_qos_request intel_idle_screen_qos;
+static bool intel_idle_screen_on = true;
+
+static int screen_on_dma_latency_set(const char *val,
+				     const struct kernel_param *kp)
+{
+	int v;
+	int ret = kstrtoint(val, 0, &v);
+
+	if (ret)
+		return ret;
+	if (v < 0)
+		v = PM_QOS_DEFAULT_VALUE;
+	screen_on_dma_latency_us = v;
+	if (intel_idle_screen_on && pm_qos_request_active(&intel_idle_screen_qos))
+		pm_qos_update_request(&intel_idle_screen_qos, v);
+	return 0;
+}
+
+static const struct kernel_param_ops screen_on_dma_latency_ops = {
+	.set = screen_on_dma_latency_set,
+	.get = param_get_int,
+};
+module_param_cb(screen_on_dma_latency_us, &screen_on_dma_latency_ops,
+		&screen_on_dma_latency_us, 0644);
+
+static void intel_idle_early_suspend(struct early_suspend *h)
+{
+	intel_idle_screen_on = false;
+	pm_qos_update_request(&intel_idle_screen_qos, PM_QOS_DEFAULT_VALUE);
+}
+
+static void intel_idle_late_resume(struct early_suspend *h)
+{
+	intel_idle_screen_on = true;
+	pm_qos_update_request(&intel_idle_screen_qos,
+			      screen_on_dma_latency_us >= 0 ?
+			      screen_on_dma_latency_us : PM_QOS_DEFAULT_VALUE);
+}
+
+static struct early_suspend intel_idle_early_suspend_desc = {
+	.level = EARLY_SUSPEND_LEVEL_BLANK_SCREEN,
+	.suspend = intel_idle_early_suspend,
+	.resume = intel_idle_late_resume,
+};
+
+static int __init intel_idle_qos_init(void)
+{
+	pm_qos_add_request(&intel_idle_screen_qos, PM_QOS_CPU_DMA_LATENCY,
+			   screen_on_dma_latency_us >= 0 ?
+			   screen_on_dma_latency_us : PM_QOS_DEFAULT_VALUE);
+	register_early_suspend(&intel_idle_early_suspend_desc);
+	return 0;
+}
+late_initcall(intel_idle_qos_init);
+#endif
 
 MODULE_AUTHOR("Len Brown <len.brown@intel.com>");
 MODULE_DESCRIPTION("Cpuidle driver for Intel Hardware v" INTEL_IDLE_VERSION);
